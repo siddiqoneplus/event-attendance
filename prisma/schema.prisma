@@ -35,6 +35,12 @@ model Event {
   scheduledActivateAt   DateTime? // auto-set to ACTIVE at this UTC time
   scheduledDeactivateAt DateTime? // auto-set to COMPLETED at this UTC time
 
+  // Public self-registration settings
+  registrationOpen      Boolean   @default(false)
+  maxParticipants       Int?
+  allowedBranches       String[]
+  registrationDeadline  DateTime?
+
   participants     EventParticipant[]
   attendance       Attendance[]
 }

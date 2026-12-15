@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
 import ExcelUploader from "@/components/ExcelUploader";
-import { Calendar, MapPin, Activity, QrCode, UserPlus, X, Loader2, StopCircle, CheckCircle2, Award, Trash2, AlertTriangle, Search, SlidersHorizontal, Clock, Zap, BellOff } from "lucide-react";
+import { Calendar, MapPin, Activity, QrCode, UserPlus, X, Loader2, StopCircle, CheckCircle2, Award, Trash2, AlertTriangle, Search, SlidersHorizontal, Clock, Zap, BellOff, Link2, Copy, Check, ExternalLink, Download, Users } from "lucide-react";
 import Link from "next/link";
+import { QRCodeSVG } from "qrcode.react";
 
 interface EventData {
   id: string;
@@ -17,6 +18,10 @@ interface EventData {
   status: string;
   scheduledActivateAt?: string | null;
   scheduledDeactivateAt?: string | null;
+  registrationOpen?: boolean;
+  maxParticipants?: number | null;
+  allowedBranches?: string[];
+  registrationDeadline?: string | null;
   _count?: { participants: number; attendance: number };
 }
 
@@ -51,6 +56,20 @@ export default function EventDetails() {
   const [schedSaving, setSchedSaving] = useState(false);
   const [schedMsg, setSchedMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [schedTriggering, setSchedTriggering] = useState(false);
+
+  // Self-registration state
+  const [regOpen, setRegOpen] = useState(false);
+  const [regMax, setRegMax] = useState("");
+  const [regBranchesText, setRegBranchesText] = useState("");
+  const [regDeadline, setRegDeadline] = useState("");
+  const [regSaving, setRegSaving] = useState(false);
+  const [regMsg, setRegMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const origin = useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin,
+    () => ""
+  );
 
   // Search & filter state
   const [search, setSearch] = useState("");
@@ -87,6 +106,10 @@ export default function EventDetails() {
       };
       setSchedActivate(toLocal(data.event.scheduledActivateAt));
       setSchedDeactivate(toLocal(data.event.scheduledDeactivateAt));
+      setRegOpen(Boolean(data.event.registrationOpen));
+      setRegMax(data.event.maxParticipants ? String(data.event.maxParticipants) : "");
+      setRegBranchesText(Array.isArray(data.event.allowedBranches) ? data.event.allowedBranches.join(", ") : "");
+      setRegDeadline(toLocal(data.event.registrationDeadline));
     }
   }, [params.id]);
 
@@ -157,6 +180,81 @@ export default function EventDetails() {
     } finally {
       setSchedTriggering(false);
     }
+  };
+
+  const handleSaveRegistration = async () => {
+    setRegSaving(true);
+    setRegMsg(null);
+    try {
+      const allowedBranches = regBranchesText
+        .split(",")
+        .map(b => b.trim().toUpperCase())
+        .filter(Boolean);
+
+      const res = await fetch(`/api/admin/events/${params.id}/registration`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          registrationOpen: regOpen,
+          maxParticipants: regMax.trim() ? Number(regMax.trim()) : null,
+          allowedBranches,
+          registrationDeadline: regDeadline ? new Date(regDeadline).toISOString() : null,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setRegMsg({
+          type: 'ok',
+          text: regOpen
+            ? 'Self-registration saved and is now OPEN via your shareable link.'
+            : 'Self-registration settings saved (currently closed).',
+        });
+        await fetchEvent();
+      } else {
+        setRegMsg({ type: 'err', text: data.error || 'Failed to save self-registration settings.' });
+      }
+    } catch {
+      setRegMsg({ type: 'err', text: 'Network error. Please try again.' });
+    } finally {
+      setRegSaving(false);
+    }
+  };
+
+  const getRegisterPath = () => `/register/${event?.eventId || params.id}`;
+  const getRegisterUrl = () => (origin ? `${origin}${getRegisterPath()}` : getRegisterPath());
+
+  const handleCopyRegLink = async () => {
+    try {
+      await navigator.clipboard.writeText(getRegisterUrl());
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      setRegMsg({ type: 'err', text: 'Could not copy to clipboard.' });
+    }
+  };
+
+  const handleDownloadRegQr = () => {
+    const svg = document.getElementById('reg-poster-qr');
+    if (!svg) return;
+    const svgData = new XMLSerializer().serializeToString(svg);
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const img = new Image();
+    img.onload = () => {
+      canvas.width = 512;
+      canvas.height = 512;
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 24, 24, 464, 464);
+      }
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      a.download = `${event?.eventId || 'event'}_registration_qr.png`;
+      a.click();
+    };
+    img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
   };
 
   const handleStopEvent = async () => {
@@ -234,7 +332,7 @@ export default function EventDetails() {
   };
 
   useEffect(() => {
-    // eslint-disable-next-line
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchEvent();
     fetchParticipants();
   }, [fetchEvent, fetchParticipants]);
@@ -313,16 +411,26 @@ export default function EventDetails() {
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-700">
-        {['overview', 'participants', 'attendance', 'schedule'].map((tab) => (
+      <div className="flex border-b border-slate-200 dark:border-slate-700 overflow-x-auto">
+        {['overview', 'participants', 'registration', 'attendance', 'schedule'].map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
-            className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 ${activeTab === tab ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'}`}
+            className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${activeTab === tab ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'}`}
           >
-            {tab === 'schedule'
-              ? <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" />Schedule</span>
-              : tab.charAt(0).toUpperCase() + tab.slice(1)}
+            {tab === 'schedule' ? (
+              <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" />Schedule</span>
+            ) : tab === 'registration' ? (
+              <span className="flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5" />
+                Self-Registration
+                {event.registrationOpen && (
+                  <span className="w-2 h-2 rounded-full bg-green-500" title="Registration Open" />
+                )}
+              </span>
+            ) : (
+              tab.charAt(0).toUpperCase() + tab.slice(1)
+            )}
           </button>
         ))}
       </div>
@@ -341,14 +449,191 @@ export default function EventDetails() {
             </div>
             <div className="glass-panel p-5 rounded-2xl lg:col-span-2">
               <h3 className="text-lg font-semibold mb-3">Quick Actions</h3>
-              <div className="flex gap-3">
+              <div className="flex flex-wrap gap-3">
                 <Link href={`/admin/events/${event.id}/qr`} className="flex items-center gap-2 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-sm font-medium">
                   <QrCode className="w-4 h-4" /> Generate Event QR
                 </Link>
                 <Link href={`/admin/events/${event.id}/live`} className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium">
                   <Activity className="w-4 h-4" /> Live Dashboard
                 </Link>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('registration')}
+                  className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium"
+                >
+                  <Link2 className="w-4 h-4" /> {event.registrationOpen ? 'Registration Open' : 'Self-Registration'}
+                </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'registration' && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2 space-y-6">
+              {/* Toggle & Link Card */}
+              <div className="glass-panel rounded-2xl p-6 space-y-5">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h3 className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Link2 className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                      Public Self-Registration Link
+                    </h3>
+                    <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                      Allow students to register themselves via a shareable link and receive an instant QR pass.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={regOpen}
+                    onClick={() => setRegOpen(v => !v)}
+                    className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      regOpen ? 'bg-green-600' : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                        regOpen ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Shareable URL Box */}
+                <div className="p-3.5 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-xl flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <code className="flex-1 text-xs sm:text-sm font-mono text-slate-700 dark:text-slate-300 truncate px-1">
+                    {getRegisterUrl()}
+                  </code>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCopyRegLink}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      {copiedLink ? <><Check className="w-3.5 h-3.5" /> Copied</> : <><Copy className="w-3.5 h-3.5" /> Copy Link</>}
+                    </button>
+                    <Link
+                      href={getRegisterPath()}
+                      target="_blank"
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Open
+                    </Link>
+                  </div>
+                </div>
+              </div>
+
+              {/* Rules & Limits Form */}
+              <div className="glass-panel rounded-2xl p-6 space-y-5">
+                <h4 className="font-semibold text-slate-900 dark:text-white">Eligibility &amp; Limits (Optional)</h4>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div className="space-y-1.5">
+                    <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <Users className="w-4 h-4 text-slate-400" /> Max Capacity
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={regMax}
+                      onChange={e => setRegMax(e.target.value)}
+                      placeholder="Unlimited"
+                      className="w-full px-4 py-2.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <p className="text-xs text-slate-400">
+                      Currently {event._count?.participants || 0} registered{regMax ? ` / ${regMax} seats` : ''}.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <Clock className="w-4 h-4 text-slate-400" /> Registration Deadline
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={regDeadline}
+                      onChange={e => setRegDeadline(e.target.value)}
+                      className="w-full px-4 py-2.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <p className="text-xs text-slate-400">Leave blank for no deadline.</p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                    Allowed Branches (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={regBranchesText}
+                    onChange={e => setRegBranchesText(e.target.value)}
+                    placeholder="e.g. CSE, ECE, IT, AI&DS (leave blank for all branches)"
+                    className="w-full px-4 py-2.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  {regBranchesText.trim() && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {regBranchesText
+                        .split(",")
+                        .map(b => b.trim().toUpperCase())
+                        .filter(Boolean)
+                        .map((b, i) => (
+                          <span key={i} className="px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded text-xs font-medium">
+                            {b}
+                          </span>
+                        ))}
+                    </div>
+                  )}
+                </div>
+
+                {regMsg && (
+                  <div className={`p-3 rounded-xl text-sm font-medium ${
+                    regMsg.type === 'ok'
+                      ? 'bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-400'
+                      : 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-400'
+                  }`}>
+                    {regMsg.text}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSaveRegistration}
+                    disabled={regSaving}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white rounded-xl text-sm font-semibold transition-all shadow-lg shadow-blue-500/20 disabled:opacity-60"
+                  >
+                    {regSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    Save Registration Settings
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Poster QR Card */}
+            <div className="glass-panel rounded-2xl p-6 flex flex-col items-center text-center justify-between space-y-4">
+              <div>
+                <h4 className="font-semibold text-slate-900 dark:text-white">Registration Poster QR</h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Print or share this QR code on flyers so students can scan &amp; register.
+                </p>
+              </div>
+              <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
+                <QRCodeSVG
+                  id="reg-poster-qr"
+                  value={getRegisterUrl()}
+                  size={180}
+                  level="H"
+                  includeMargin={true}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadRegQr}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white rounded-xl text-sm font-semibold transition-colors"
+              >
+                <Download className="w-4 h-4" /> Download Poster QR
+              </button>
             </div>
           </div>
         )}
