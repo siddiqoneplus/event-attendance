@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { invalidateRollNumberConfigCache } from '@/lib/rollNumberCache';
 
 export async function GET() {
   try {
@@ -24,6 +25,8 @@ export async function POST(request: Request) {
       update: { value: JSON.stringify(settings) },
       create: { key: 'rollNumberConfig', value: JSON.stringify(settings) }
     });
+
+    invalidateRollNumberConfigCache();
 
     return NextResponse.json({ success: true });
   } catch (error: unknown) {

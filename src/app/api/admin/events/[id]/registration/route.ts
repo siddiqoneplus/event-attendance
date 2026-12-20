@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { verifyToken } from '@/lib/jwt';
 import { cookies } from 'next/headers';
+import { invalidatePublicEventCache } from '@/lib/publicEventCache';
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -75,6 +76,8 @@ export async function PATCH(request: Request, { params }: Params) {
         registrationDeadline: true,
       },
     });
+
+    invalidatePublicEventCache(event.eventId, event.id);
 
     return NextResponse.json({ event });
   } catch (error: unknown) {

@@ -1,24 +1,22 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { calculateStudentYear } from '@/lib/rollNumber';
+import { getCachedRollNumberConfig } from '@/lib/rollNumberCache';
 import {
-  DEFAULT_CONFIG,
-  calculateStudentYear,
-  type RollNumberConfig,
-} from '@/lib/rollNumber';
+  getPublicEventWithCoalescing,
+  invalidatePublicEventCache,
+  withEventCapacityLock,
+} from '@/lib/publicEventCache';
 
 type Params = { params: Promise<{ eventId: string }> };
 
-async function getRollNumberConfig(): Promise<RollNumberConfig> {
-  try {
-    const setting = await prisma.settings.findUnique({
-      where: { key: 'rollNumberConfig' },
-    });
-    if (!setting) return DEFAULT_CONFIG;
-    return { ...DEFAULT_CONFIG, ...JSON.parse(setting.value) };
-  } catch {
-    return DEFAULT_CONFIG;
-  }
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === 'P2002'
+  );
 }
 
 async function findPublicEvent(rawParam: string) {
@@ -27,11 +25,7 @@ async function findPublicEvent(rawParam: string) {
 
   return prisma.event.findFirst({
     where: {
-      OR: [
-        { eventId: upper },
-        { eventId: decoded },
-        { id: decoded },
-      ],
+      OR: [{ eventId: upper }, { eventId: decoded }, { id: decoded }],
     },
     select: {
       id: true,
@@ -87,8 +81,8 @@ export async function GET(_request: Request, { params }: Params) {
   try {
     const { eventId } = await params;
     const [event, rollNumberConfig] = await Promise.all([
-      findPublicEvent(eventId),
-      getRollNumberConfig(),
+      getPublicEventWithCoalescing(eventId, () => findPublicEvent(eventId)),
+      getCachedRollNumberConfig(),
     ]);
 
     if (!event) {
@@ -129,13 +123,8 @@ export async function GET(_request: Request, { params }: Params) {
 export async function POST(request: Request, { params }: Params) {
   try {
     const { eventId } = await params;
-    const event = await findPublicEvent(eventId);
-
-    if (!event) {
-      return NextResponse.json({ error: 'Event not found.' }, { status: 404 });
-    }
-
     const body = await request.json();
+
     const rollNumber =
       typeof body.rollNumber === 'string'
         ? body.rollNumber.trim().toUpperCase()
@@ -157,7 +146,15 @@ export async function POST(request: Request, { params }: Params) {
       );
     }
 
-    const rollConfig = await getRollNumberConfig();
+    const [event, rollConfig] = await Promise.all([
+      findPublicEvent(eventId),
+      getCachedRollNumberConfig(),
+    ]);
+
+    if (!event) {
+      return NextResponse.json({ error: 'Event not found.' }, { status: 404 });
+    }
+
     const yearResult = calculateStudentYear(rollNumber, rollConfig);
     if (!yearResult.valid) {
       return NextResponse.json(
@@ -166,43 +163,44 @@ export async function POST(request: Request, { params }: Params) {
       );
     }
 
-    // Check if student already exists & is already registered (let them retrieve their pass)
+    // Fetch participant + existing event link in a single query
     const existingParticipant = await prisma.participant.findUnique({
       where: { rollNumber },
+      include: {
+        events: {
+          where: { eventId: event.id },
+          select: { id: true },
+        },
+      },
     });
 
-    if (existingParticipant) {
-      const existingLink = await prisma.eventParticipant.findUnique({
-        where: {
-          eventId_participantId: {
-            eventId: event.id,
-            participantId: existingParticipant.id,
-          },
+    if (existingParticipant && existingParticipant.events.length > 0) {
+      return NextResponse.json({
+        success: true,
+        alreadyRegistered: true,
+        message: 'You are already registered for this event.',
+        participant: {
+          rollNumber: existingParticipant.rollNumber,
+          name: existingParticipant.name,
+          branch: existingParticipant.branch,
+          section: existingParticipant.section,
+          academicYear: existingParticipant.academicYear,
         },
       });
-
-      if (existingLink) {
-        return NextResponse.json({
-          success: true,
-          alreadyRegistered: true,
-          message: 'You are already registered for this event.',
-          participant: {
-            rollNumber: existingParticipant.rollNumber,
-            name: existingParticipant.name,
-            branch: existingParticipant.branch,
-            section: existingParticipant.section,
-            academicYear: existingParticipant.academicYear,
-          },
-        });
-      }
     }
 
-    // Enforce registration rules before adding a new seat
+    // Enforce registration rules before allocating a seat
     if (event.status === 'CANCELLED') {
-      return NextResponse.json({ error: 'This event has been cancelled.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'This event has been cancelled.' },
+        { status: 400 }
+      );
     }
     if (event.status === 'COMPLETED') {
-      return NextResponse.json({ error: 'This event has already ended.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'This event has already ended.' },
+        { status: 400 }
+      );
     }
     if (!event.registrationOpen) {
       return NextResponse.json(
@@ -218,7 +216,9 @@ export async function POST(request: Request, { params }: Params) {
     }
 
     if (event.allowedBranches.length > 0) {
-      const allowedSet = new Set(event.allowedBranches.map((b) => b.toUpperCase()));
+      const allowedSet = new Set(
+        event.allowedBranches.map((b) => b.toUpperCase())
+      );
       if (!branch || !allowedSet.has(branch)) {
         return NextResponse.json(
           {
@@ -229,40 +229,131 @@ export async function POST(request: Request, { params }: Params) {
       }
     }
 
-    if (event.maxParticipants !== null) {
-      const currentCount = await prisma.eventParticipant.count({
-        where: { eventId: event.id },
-      });
-      if (currentCount >= event.maxParticipants) {
-        return NextResponse.json(
-          { error: 'Sorry, this event has reached full capacity.' },
-          { status: 409 }
-        );
+    // Ensure Participant exists (handle concurrent duplicate rollNumber creates)
+    let participant = existingParticipant
+      ? {
+          id: existingParticipant.id,
+          rollNumber: existingParticipant.rollNumber,
+          name: existingParticipant.name,
+          branch: existingParticipant.branch,
+          section: existingParticipant.section,
+          academicYear: existingParticipant.academicYear,
+        }
+      : null;
+
+    if (!participant) {
+      try {
+        participant = await prisma.participant.create({
+          data: {
+            rollNumber,
+            name,
+            branch,
+            section,
+            admissionYear: yearResult.admissionYear,
+            academicYear: yearResult.label !== '-' ? yearResult.label : null,
+            qrToken: crypto.randomBytes(16).toString('hex'),
+          },
+          select: {
+            id: true,
+            rollNumber: true,
+            name: true,
+            branch: true,
+            section: true,
+            academicYear: true,
+          },
+        });
+      } catch (err) {
+        if (!isUniqueConstraintError(err)) throw err;
+        participant = await prisma.participant.findUnique({
+          where: { rollNumber },
+          select: {
+            id: true,
+            rollNumber: true,
+            name: true,
+            branch: true,
+            section: true,
+            academicYear: true,
+          },
+        });
+        if (!participant) throw err;
       }
     }
 
-    // Create participant if needed, then link to event
-    let participant = existingParticipant;
-    if (!participant) {
-      participant = await prisma.participant.create({
-        data: {
-          rollNumber,
-          name,
-          branch,
-          section,
-          admissionYear: yearResult.admissionYear,
-          academicYear: yearResult.label !== '-' ? yearResult.label : null,
-          qrToken: crypto.randomBytes(16).toString('hex'),
+    const createLinkSafely = async (): Promise<'created' | 'duplicate' | 'full'> => {
+      if (event.maxParticipants !== null) {
+        const currentCount = await prisma.eventParticipant.count({
+          where: { eventId: event.id },
+        });
+        if (currentCount >= event.maxParticipants) {
+          return 'full';
+        }
+      }
+
+      let createdLinkId: string;
+      try {
+        const created = await prisma.eventParticipant.create({
+          data: {
+            eventId: event.id,
+            participantId: participant.id,
+          },
+          select: { id: true },
+        });
+        createdLinkId = created.id;
+      } catch (err) {
+        if (isUniqueConstraintError(err)) return 'duplicate';
+        throw err;
+      }
+
+      // Multi-instance safeguard: verify our link falls within the allowed cap
+      if (event.maxParticipants !== null) {
+        const allowedRows = await prisma.eventParticipant.findMany({
+          where: { eventId: event.id },
+          orderBy: { id: 'asc' },
+          take: event.maxParticipants,
+          select: { id: true },
+        });
+        if (
+          allowedRows.length >= event.maxParticipants &&
+          !allowedRows.some((r) => r.id === createdLinkId)
+        ) {
+          await prisma.eventParticipant.deleteMany({
+            where: { id: createdLinkId },
+          });
+          return 'full';
+        }
+      }
+
+      return 'created';
+    };
+
+    const outcome =
+      event.maxParticipants !== null
+        ? await withEventCapacityLock(event.id, createLinkSafely)
+        : await createLinkSafely();
+
+    if (outcome === 'full') {
+      return NextResponse.json(
+        { error: 'Sorry, this event has reached full capacity.' },
+        { status: 409 }
+      );
+    }
+
+    if (outcome === 'duplicate') {
+      return NextResponse.json({
+        success: true,
+        alreadyRegistered: true,
+        message: 'You are already registered for this event.',
+        participant: {
+          rollNumber: participant.rollNumber,
+          name: participant.name,
+          branch: participant.branch,
+          section: participant.section,
+          academicYear: participant.academicYear,
         },
       });
     }
 
-    await prisma.eventParticipant.create({
-      data: {
-        eventId: event.id,
-        participantId: participant.id,
-      },
-    });
+    invalidatePublicEventCache(event.eventId, event.id, eventId);
 
     return NextResponse.json(
       {
