@@ -27,7 +27,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     return NextResponse.json({
       event,
       presentCount: attendance.length,
-      attendees: attendance.map(a => a.participant),
+      attendees: attendance.map(a => ({
+        ...a.participant,
+        attendanceId: a.id,
+      })),
       certConfig: savedConfig ? JSON.parse(savedConfig.value) : null
     });
 

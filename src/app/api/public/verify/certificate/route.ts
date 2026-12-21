@@ -1,0 +1,91 @@
+import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+/** GET /api/public/verify/certificate?cert=<attendanceId> — returns template + details for PNG rendering */
+export async function GET(request: Request) {
+  try {
+    const { searchParams } = new URL(request.url);
+    const certId = searchParams.get('cert')?.trim();
+
+    if (!certId) {
+      return NextResponse.json(
+        { error: 'Certificate ID is required.' },
+        { status: 400 }
+      );
+    }
+
+    const attendance = await prisma.attendance.findFirst({
+      where: { id: certId, scanStatus: 'PRESENT' },
+      include: {
+        participant: {
+          select: {
+            id: true,
+            rollNumber: true,
+            name: true,
+            branch: true,
+            section: true,
+          },
+        },
+        event: {
+          select: {
+            id: true,
+            eventId: true,
+            name: true,
+            date: true,
+            venue: true,
+          },
+        },
+      },
+    });
+
+    if (!attendance) {
+      return NextResponse.json(
+        { error: 'Verified attendance record not found.' },
+        { status: 404 }
+      );
+    }
+
+    const savedConfig = await prisma.settings.findUnique({
+      where: { key: `cert_config_${attendance.event.id}` },
+      select: { value: true },
+    });
+
+    if (!savedConfig) {
+      return NextResponse.json(
+        { error: 'Certificate template has not been configured for this event yet.' },
+        { status: 404 }
+      );
+    }
+
+    const certConfig = JSON.parse(savedConfig.value) as {
+      templateBase64?: string | null;
+      allowPublicDownload?: boolean;
+    };
+
+    if (!certConfig.templateBase64) {
+      return NextResponse.json(
+        { error: 'Certificate template image is missing for this event.' },
+        { status: 404 }
+      );
+    }
+
+    if (certConfig.allowPublicDownload === false) {
+      return NextResponse.json(
+        { error: 'Public self-download is disabled by the organizer for this event.' },
+        { status: 403 }
+      );
+    }
+
+    return NextResponse.json({
+      attendanceId: attendance.id,
+      attendee: attendance.participant,
+      event: attendance.event,
+      certConfig,
+    });
+  } catch (error: unknown) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : 'Unknown error' },
+      { status: 500 }
+    );
+  }
+}

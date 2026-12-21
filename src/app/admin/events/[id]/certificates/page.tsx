@@ -1,22 +1,22 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef, useCallback, useSyncExternalStore } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowLeft, Upload, Download, Award, Users, Sliders,
-  CheckCircle2, AlertCircle, Loader2, Eye, ImageIcon
+  CheckCircle2, AlertCircle, Loader2, Eye, ImageIcon, QrCode, ExternalLink
 } from "lucide-react";
 import JSZip from "jszip";
 import { saveAs } from "file-saver";
-
-interface Attendee {
-  id: string;
-  rollNumber: string;
-  name: string;
-  branch: string | null;
-  section: string | null;
-}
+import {
+  type CertAttendee,
+  type CertConfig,
+  DEFAULT_CERT_CONFIG,
+  loadImage,
+  renderCertificateToCanvas,
+  generateCertificateBlob,
+} from "@/lib/certificateCanvas";
 
 interface EventInfo {
   id: string;
@@ -25,41 +25,11 @@ interface EventInfo {
   venue: string | null;
 }
 
-interface CertConfig {
-  templateBase64: string | null;
-  nameX: number;
-  nameY: number;
-  fontSize: number;
-  fontColor: string;
-  fontFamily: string;
-  bold: boolean;
-  maxWidth: number;
-  showRoll: boolean;
-  rollX: number;
-  rollY: number;
-  rollFontSize: number;
-}
-
-const DEFAULT_CONFIG: CertConfig = {
-  templateBase64: null,
-  nameX: 50,
-  nameY: 55,
-  fontSize: 52,
-  fontColor: "#1e3a5f",
-  fontFamily: "Georgia",
-  bold: true,
-  maxWidth: 70,
-  showRoll: false,
-  rollX: 50,
-  rollY: 62,
-  rollFontSize: 28,
-};
-
 export default function CertificatesPage() {
   const params = useParams();
   const [event, setEvent] = useState<EventInfo | null>(null);
-  const [attendees, setAttendees] = useState<Attendee[]>([]);
-  const [config, setConfig] = useState<CertConfig>(DEFAULT_CONFIG);
+  const [attendees, setAttendees] = useState<CertAttendee[]>([]);
+  const [config, setConfig] = useState<CertConfig>(DEFAULT_CERT_CONFIG);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -67,6 +37,12 @@ export default function CertificatesPage() {
   const [message, setMessage] = useState({ type: "", text: "" });
   const [activeTab, setActiveTab] = useState<"setup" | "preview">("setup");
   const [previewName, setPreviewName] = useState("Student Full Name");
+
+  const origin = useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin,
+    () => ""
+  );
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -84,41 +60,25 @@ export default function CertificatesPage() {
   }, [params.id]);
 
   // ─── Draw preview whenever config or previewName changes ──────
-  const drawPreview = useCallback(() => {
+  const drawPreview = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas || !config.templateBase64) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const img = new Image();
-    img.onload = () => {
-      canvas.width = img.width;
-      canvas.height = img.height;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-
-      // Draw name
-      const nameFont = `${config.bold ? "bold " : ""}${config.fontSize}px ${config.fontFamily}`;
-      ctx.font = nameFont;
-      ctx.fillStyle = config.fontColor;
-      ctx.textAlign = "center";
-      const nameX = (config.nameX / 100) * canvas.width;
-      const nameY = (config.nameY / 100) * canvas.height;
-      const maxPx = (config.maxWidth / 100) * canvas.width;
-      ctx.fillText(previewName, nameX, nameY, maxPx);
-
-      // Draw roll number if enabled
-      if (config.showRoll) {
-        ctx.font = `${config.rollFontSize}px ${config.fontFamily}`;
-        ctx.fillStyle = config.fontColor;
-        ctx.textAlign = "center";
-        const rollX = (config.rollX / 100) * canvas.width;
-        const rollY = (config.rollY / 100) * canvas.height;
-        ctx.fillText("23A81A0501", rollX, rollY);
-      }
-    };
-    img.src = config.templateBase64!;
-  }, [config, previewName]);
+    try {
+      const img = await loadImage(config.templateBase64);
+      const matched = attendees.find(a => a.name === previewName);
+      const sampleCertId = matched?.attendanceId || "PREVIEW-CERT-ID";
+      const verifyUrl = origin ? `${origin}/verify?cert=${encodeURIComponent(sampleCertId)}` : undefined;
+      await renderCertificateToCanvas(
+        canvas,
+        { name: previewName, rollNumber: matched?.rollNumber || "23A81A0501" },
+        config,
+        img,
+        verifyUrl
+      );
+    } catch {
+      /* ignore preview load errors */
+    }
+  }, [config, previewName, attendees, origin]);
 
   useEffect(() => {
     if (activeTab === "preview") drawPreview();
@@ -160,41 +120,6 @@ export default function CertificatesPage() {
     }
   };
 
-  // ─── Generate one certificate on a canvas ─────────────────────
-  const generateCertificate = (
-    attendee: Attendee,
-    templateImg: HTMLImageElement
-  ): Promise<Blob> => {
-    return new Promise(resolve => {
-      const offscreen = document.createElement("canvas");
-      offscreen.width = templateImg.width;
-      offscreen.height = templateImg.height;
-      const ctx = offscreen.getContext("2d")!;
-
-      ctx.drawImage(templateImg, 0, 0);
-
-      // Name
-      ctx.font = `${config.bold ? "bold " : ""}${config.fontSize}px ${config.fontFamily}`;
-      ctx.fillStyle = config.fontColor;
-      ctx.textAlign = "center";
-      const nameX = (config.nameX / 100) * offscreen.width;
-      const nameY = (config.nameY / 100) * offscreen.height;
-      const maxPx = (config.maxWidth / 100) * offscreen.width;
-      ctx.fillText(attendee.name, nameX, nameY, maxPx);
-
-      // Roll number
-      if (config.showRoll) {
-        ctx.font = `${config.rollFontSize}px ${config.fontFamily}`;
-        ctx.textAlign = "center";
-        const rollX = (config.rollX / 100) * offscreen.width;
-        const rollY = (config.rollY / 100) * offscreen.height;
-        ctx.fillText(attendee.rollNumber, rollX, rollY);
-      }
-
-      offscreen.toBlob(blob => resolve(blob!), "image/png");
-    });
-  };
-
   // ─── Generate all certificates as ZIP ─────────────────────────
   const handleGenerateZip = async () => {
     if (!config.templateBase64) {
@@ -211,20 +136,17 @@ export default function CertificatesPage() {
     setMessage({ type: "", text: "" });
 
     try {
-      // Pre-load the template image once
-      const templateImg = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = reject;
-        img.src = config.templateBase64!;
-      });
-
+      const templateImg = await loadImage(config.templateBase64);
       const zip = new JSZip();
       const folder = zip.folder("certificates")!;
 
       for (let i = 0; i < attendees.length; i++) {
         const attendee = attendees[i];
-        const blob = await generateCertificate(attendee, templateImg);
+        const certId = attendee.attendanceId || attendee.id;
+        const verifyUrl = origin
+          ? `${origin}/verify?cert=${encodeURIComponent(certId)}`
+          : undefined;
+        const blob = await generateCertificateBlob(attendee, config, templateImg, verifyUrl);
         const filename = `${attendee.rollNumber}_${attendee.name.replace(/\s+/g, "_")}.png`;
         folder.file(filename, blob);
         setProgress(Math.round(((i + 1) / attendees.length) * 100));
@@ -273,17 +195,26 @@ export default function CertificatesPage() {
           </p>
         </div>
 
-        <button
-          onClick={handleGenerateZip}
-          disabled={generating || !config.templateBase64 || attendees.length === 0}
-          className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white rounded-xl font-semibold shadow-lg shadow-amber-500/30 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          {generating ? (
-            <><Loader2 className="w-5 h-5 animate-spin" /> Generating {progress}%</>
-          ) : (
-            <><Download className="w-5 h-5" /> Download All ({attendees.length}) ZIP</>
-          )}
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href="/verify"
+            target="_blank"
+            className="flex items-center gap-2 px-4 py-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-semibold text-sm transition-colors"
+          >
+            <ExternalLink className="w-4 h-4" /> Public Verify Portal
+          </Link>
+          <button
+            onClick={handleGenerateZip}
+            disabled={generating || !config.templateBase64 || attendees.length === 0}
+            className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white rounded-xl font-semibold shadow-lg shadow-amber-500/30 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {generating ? (
+              <><Loader2 className="w-5 h-5 animate-spin" /> Generating {progress}%</>
+            ) : (
+              <><Download className="w-5 h-5" /> Download All ({attendees.length}) ZIP</>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Progress bar */}
@@ -424,6 +355,40 @@ export default function CertificatesPage() {
                   </div>
                 </div>
               )}
+            </div>
+
+            <div className="border-t border-slate-200 dark:border-slate-700 pt-3 space-y-3">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <div className={`relative w-10 h-6 rounded-full transition-colors ${config.showVerifyQr ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`} onClick={() => setConfig(p => ({ ...p, showVerifyQr: !p.showVerifyQr }))}>
+                  <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${config.showVerifyQr ? "translate-x-5" : "translate-x-1"}`} />
+                </div>
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <QrCode className="w-4 h-4 text-blue-500" /> Stamp Verification QR Code
+                </span>
+              </label>
+              {config.showVerifyQr && (
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">QR X (%)</label>
+                    <input type="number" min={0} max={100} value={config.qrX ?? 88} onChange={e => setConfig(p => ({ ...p, qrX: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">QR Y (%)</label>
+                    <input type="number" min={0} max={100} value={config.qrY ?? 82} onChange={e => setConfig(p => ({ ...p, qrY: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">QR Width (%)</label>
+                    <input type="number" min={5} max={40} value={config.qrSize ?? 12} onChange={e => setConfig(p => ({ ...p, qrSize: +e.target.value }))} className={inputCls} />
+                  </div>
+                </div>
+              )}
+
+              <label className="flex items-center gap-3 cursor-pointer pt-1">
+                <div className={`relative w-10 h-6 rounded-full transition-colors ${config.allowPublicDownload !== false ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-600"}`} onClick={() => setConfig(p => ({ ...p, allowPublicDownload: p.allowPublicDownload === false }))}>
+                  <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${config.allowPublicDownload !== false ? "translate-x-5" : "translate-x-1"}`} />
+                </div>
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Allow Student Self-Download on /verify</span>
+              </label>
             </div>
 
             <button
