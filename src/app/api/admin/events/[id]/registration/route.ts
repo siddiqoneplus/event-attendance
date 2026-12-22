@@ -6,6 +6,17 @@ import { invalidatePublicEventCache } from '@/lib/publicEventCache';
 
 type Params = { params: Promise<{ id: string }> };
 
+const VALID_MODES = new Set(['INDIVIDUAL', 'TEAM', 'BOTH']);
+
+function parsePositiveInt(val: unknown, label: string): { value: number | null; error?: string } {
+  if (val === null || val === undefined || val === '') return { value: null };
+  const n = Number(val);
+  if (!Number.isInteger(n) || n < 1) {
+    return { value: null, error: `${label} must be a positive whole number.` };
+  }
+  return { value: n };
+}
+
 /** PATCH — update public self-registration settings for an event (Admin only) */
 export async function PATCH(request: Request, { params }: Params) {
   const { id } = await params;
@@ -20,21 +31,36 @@ export async function PATCH(request: Request, { params }: Params) {
     const body = await request.json();
     const {
       registrationOpen,
+      registrationMode,
+      minTeamSize,
+      maxTeamSize,
       maxParticipants,
+      maxTeams,
       allowedBranches,
       registrationDeadline,
     } = body;
 
-    let parsedMax: number | null = null;
-    if (maxParticipants !== null && maxParticipants !== undefined && maxParticipants !== '') {
-      const n = Number(maxParticipants);
-      if (!Number.isInteger(n) || n < 1) {
-        return NextResponse.json(
-          { error: 'Max capacity must be a positive whole number.' },
-          { status: 400 }
-        );
-      }
-      parsedMax = n;
+    const mode =
+      typeof registrationMode === 'string' && VALID_MODES.has(registrationMode)
+        ? registrationMode
+        : 'INDIVIDUAL';
+
+    const maxP = parsePositiveInt(maxParticipants, 'Max participants');
+    if (maxP.error) return NextResponse.json({ error: maxP.error }, { status: 400 });
+
+    const maxT = parsePositiveInt(maxTeams, 'Max teams');
+    if (maxT.error) return NextResponse.json({ error: maxT.error }, { status: 400 });
+
+    const minSize = minTeamSize !== undefined ? Number(minTeamSize) : 2;
+    const maxSize = maxTeamSize !== undefined ? Number(maxTeamSize) : 4;
+    if (!Number.isInteger(minSize) || minSize < 1) {
+      return NextResponse.json({ error: 'Min team size must be at least 1.' }, { status: 400 });
+    }
+    if (!Number.isInteger(maxSize) || maxSize < minSize || maxSize > 20) {
+      return NextResponse.json(
+        { error: 'Max team size must be between min team size and 20.' },
+        { status: 400 }
+      );
     }
 
     const normalizedBranches: string[] = Array.isArray(allowedBranches)
@@ -63,7 +89,11 @@ export async function PATCH(request: Request, { params }: Params) {
       where: { id },
       data: {
         registrationOpen: Boolean(registrationOpen),
-        maxParticipants: parsedMax,
+        registrationMode: mode,
+        minTeamSize: minSize,
+        maxTeamSize: maxSize,
+        maxParticipants: maxP.value,
+        maxTeams: maxT.value,
         allowedBranches: normalizedBranches,
         registrationDeadline: parsedDeadline,
       },
@@ -71,7 +101,11 @@ export async function PATCH(request: Request, { params }: Params) {
         id: true,
         eventId: true,
         registrationOpen: true,
+        registrationMode: true,
+        minTeamSize: true,
+        maxTeamSize: true,
         maxParticipants: true,
+        maxTeams: true,
         allowedBranches: true,
         registrationDeadline: true,
       },

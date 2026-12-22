@@ -19,10 +19,14 @@ interface EventData {
   scheduledActivateAt?: string | null;
   scheduledDeactivateAt?: string | null;
   registrationOpen?: boolean;
+  registrationMode?: string;
+  minTeamSize?: number;
+  maxTeamSize?: number;
   maxParticipants?: number | null;
+  maxTeams?: number | null;
   allowedBranches?: string[];
   registrationDeadline?: string | null;
-  _count?: { participants: number; attendance: number };
+  _count?: { participants: number; attendance: number; teams?: number };
 }
 
 interface ParticipantData {
@@ -31,6 +35,8 @@ interface ParticipantData {
   name: string;
   branch: string | null;
   section: string | null;
+  teamName?: string | null;
+  teamRole?: string | null;
 }
 
 export default function EventDetails() {
@@ -59,7 +65,11 @@ export default function EventDetails() {
 
   // Self-registration state
   const [regOpen, setRegOpen] = useState(false);
+  const [regMode, setRegMode] = useState<"INDIVIDUAL" | "TEAM" | "BOTH">("INDIVIDUAL");
+  const [regMinTeam, setRegMinTeam] = useState("2");
+  const [regMaxTeam, setRegMaxTeam] = useState("4");
   const [regMax, setRegMax] = useState("");
+  const [regMaxTeams, setRegMaxTeams] = useState("");
   const [regBranchesText, setRegBranchesText] = useState("");
   const [regDeadline, setRegDeadline] = useState("");
   const [regSaving, setRegSaving] = useState(false);
@@ -75,21 +85,28 @@ export default function EventDetails() {
   const [search, setSearch] = useState("");
   const [filterBranch, setFilterBranch] = useState("");
   const [filterSection, setFilterSection] = useState("");
+  const [filterTeam, setFilterTeam] = useState("");
 
   // Derived unique values for filter dropdowns
   const branches = useMemo(() => [...new Set(participants.map(p => p.branch).filter(Boolean))].sort() as string[], [participants]);
   const sections = useMemo(() => [...new Set(participants.map(p => p.section).filter(Boolean))].sort() as string[], [participants]);
+  const teams = useMemo(() => [...new Set(participants.map(p => p.teamName).filter(Boolean))].sort() as string[], [participants]);
 
   // Filtered participants
   const filteredParticipants = useMemo(() => {
     const q = search.toLowerCase().trim();
     return participants.filter(p => {
-      const matchSearch = !q || p.name.toLowerCase().includes(q) || p.rollNumber.toLowerCase().includes(q);
+      const matchSearch =
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.rollNumber.toLowerCase().includes(q) ||
+        (p.teamName ? p.teamName.toLowerCase().includes(q) : false);
       const matchBranch = !filterBranch || p.branch === filterBranch;
       const matchSection = !filterSection || p.section === filterSection;
-      return matchSearch && matchBranch && matchSection;
+      const matchTeam = !filterTeam || p.teamName === filterTeam;
+      return matchSearch && matchBranch && matchSection && matchTeam;
     });
-  }, [participants, search, filterBranch, filterSection]);
+  }, [participants, search, filterBranch, filterSection, filterTeam]);
 
   const fetchEvent = useCallback(async () => {
     const res = await fetch(`/api/admin/events/${params.id}`);
@@ -107,7 +124,15 @@ export default function EventDetails() {
       setSchedActivate(toLocal(data.event.scheduledActivateAt));
       setSchedDeactivate(toLocal(data.event.scheduledDeactivateAt));
       setRegOpen(Boolean(data.event.registrationOpen));
+      setRegMode(
+        data.event.registrationMode === "TEAM" || data.event.registrationMode === "BOTH"
+          ? data.event.registrationMode
+          : "INDIVIDUAL"
+      );
+      setRegMinTeam(String(data.event.minTeamSize ?? 2));
+      setRegMaxTeam(String(data.event.maxTeamSize ?? 4));
       setRegMax(data.event.maxParticipants ? String(data.event.maxParticipants) : "");
+      setRegMaxTeams(data.event.maxTeams ? String(data.event.maxTeams) : "");
       setRegBranchesText(Array.isArray(data.event.allowedBranches) ? data.event.allowedBranches.join(", ") : "");
       setRegDeadline(toLocal(data.event.registrationDeadline));
     }
@@ -196,7 +221,11 @@ export default function EventDetails() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           registrationOpen: regOpen,
+          registrationMode: regMode,
+          minTeamSize: Number(regMinTeam) || 2,
+          maxTeamSize: Number(regMaxTeam) || 4,
           maxParticipants: regMax.trim() ? Number(regMax.trim()) : null,
+          maxTeams: regMaxTeams.trim() ? Number(regMaxTeams.trim()) : null,
           allowedBranches,
           registrationDeadline: regDeadline ? new Date(regDeadline).toISOString() : null,
         }),
@@ -526,7 +555,80 @@ export default function EventDetails() {
 
               {/* Rules & Limits Form */}
               <div className="glass-panel rounded-2xl p-6 space-y-5">
-                <h4 className="font-semibold text-slate-900 dark:text-white">Eligibility &amp; Limits (Optional)</h4>
+                <h4 className="font-semibold text-slate-900 dark:text-white">Registration Mode, Team Rules &amp; Limits</h4>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                    Registration Mode
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      { value: "INDIVIDUAL", label: "Individual Only" },
+                      { value: "TEAM", label: "Team Only" },
+                      { value: "BOTH", label: "Individual & Team" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setRegMode(opt.value as "INDIVIDUAL" | "TEAM" | "BOTH")}
+                        className={`px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold transition-all ${
+                          regMode === opt.value
+                            ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                            : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {regMode !== "INDIVIDUAL" && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-xl bg-blue-50/60 dark:bg-blue-900/15 border border-blue-100 dark:border-blue-800/40">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Min Team Size
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={regMinTeam}
+                        onChange={e => setRegMinTeam(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Max Team Size
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={regMaxTeam}
+                        onChange={e => setRegMaxTeam(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Max Teams (Optional)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={regMaxTeams}
+                        onChange={e => setRegMaxTeams(e.target.value)}
+                        placeholder="Unlimited"
+                        className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <p className="text-[11px] text-slate-400">
+                        {event._count?.teams || 0} {event._count?.teams === 1 ? "team" : "teams"} registered
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   <div className="space-y-1.5">
@@ -805,9 +907,19 @@ export default function EventDetails() {
                       {sections.map(s => <option key={s} value={s}>{s}</option>)}
                     </select>
                   )}
-                  {(search || filterBranch || filterSection) && (
+                  {teams.length > 0 && (
+                    <select
+                      value={filterTeam}
+                      onChange={e => setFilterTeam(e.target.value)}
+                      className="px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+                    >
+                      <option value="">All Teams</option>
+                      {teams.map(t => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  )}
+                  {(search || filterBranch || filterSection || filterTeam) && (
                     <button
-                      onClick={() => { setSearch(""); setFilterBranch(""); setFilterSection(""); }}
+                      onClick={() => { setSearch(""); setFilterBranch(""); setFilterSection(""); setFilterTeam(""); }}
                       className="px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors border border-red-200 dark:border-red-800"
                     >
                       Clear
@@ -826,6 +938,7 @@ export default function EventDetails() {
                       <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase">Name</th>
                       <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase">Branch</th>
                       <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase">Section</th>
+                      <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase">Team</th>
                       <th className="p-3 border-b dark:border-slate-700 w-28"></th>
                     </tr>
                   </thead>
@@ -852,6 +965,13 @@ export default function EventDetails() {
                             <span className="px-2 py-0.5 bg-purple-50 dark:bg-purple-900/20 text-purple-700 dark:text-purple-400 rounded text-xs font-medium">{p.section}</span>
                           ) : <span className="text-slate-400">—</span>}
                         </td>
+                        <td className="p-3">
+                          {p.teamName ? (
+                            <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400 rounded text-xs font-medium">
+                              {p.teamName}{p.teamRole === "LEADER" ? " ★" : ""}
+                            </span>
+                          ) : <span className="text-slate-400">—</span>}
+                        </td>
                         <td className="p-3 w-28 text-right">
                           <Link
                             href={`/admin/participants/${p.id}`}
@@ -864,7 +984,7 @@ export default function EventDetails() {
                     ))}
                     {filteredParticipants.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="p-10 text-center text-slate-500">
+                        <td colSpan={7} className="p-10 text-center text-slate-500">
                           {participants.length === 0 ? 'No participants registered yet.' : 'No participants match your search.'}
                         </td>
                       </tr>

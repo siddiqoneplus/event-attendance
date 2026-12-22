@@ -37,12 +37,17 @@ model Event {
 
   // Public self-registration settings
   registrationOpen      Boolean   @default(false)
+  registrationMode      String    @default("INDIVIDUAL") // INDIVIDUAL, TEAM, BOTH
+  minTeamSize           Int       @default(2)
+  maxTeamSize           Int       @default(4)
   maxParticipants       Int?
+  maxTeams              Int?
   allowedBranches       String[]
   registrationDeadline  DateTime?
 
   participants     EventParticipant[]
   attendance       Attendance[]
+  teams            Team[]
 }
 
 model Participant {
@@ -60,13 +65,31 @@ model Participant {
   attendance     Attendance[]
 }
 
+model Team {
+  id               String   @id @default(cuid()) @map("_id")
+  eventId          String
+  name             String
+  joinCode         String
+  leaderRollNumber String
+  createdAt        DateTime @default(now())
+
+  event            Event              @relation(fields: [eventId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  members          EventParticipant[]
+
+  @@unique([eventId, name])
+  @@unique([eventId, joinCode])
+}
+
 model EventParticipant {
   id            String   @id @default(cuid()) @map("_id")
   eventId       String
   participantId String
+  teamId        String?
+  teamRole      String?  // "LEADER" or "MEMBER"
 
   event         Event       @relation(fields: [eventId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   participant   Participant @relation(fields: [participantId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  team          Team?       @relation(fields: [teamId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([eventId, participantId])
 }

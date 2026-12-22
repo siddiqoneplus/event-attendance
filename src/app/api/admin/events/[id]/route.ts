@@ -8,7 +8,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       where: { id },
       include: {
         _count: {
-          select: { participants: true, attendance: true }
+          select: { participants: true, attendance: true, teams: true }
         }
       }
     });
@@ -54,6 +54,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     // Manually cascade: delete related records first (MongoDB onDelete: NoAction)
     await prisma.attendance.deleteMany({ where: { eventId: id } });
     await prisma.eventParticipant.deleteMany({ where: { eventId: id } });
+    await prisma.team.deleteMany({ where: { eventId: id } });
     // Delete saved certificate config if any
     await prisma.settings.deleteMany({ where: { key: `cert_config_${id}` } });
 

@@ -67,6 +67,7 @@ export default function Reports() {
         id: string; rollNumber: string; name: string;
         branch: string | null; section: string | null;
         admissionYear?: number | null; academicYear?: string | null;
+        teamName?: string | null; teamRole?: string | null;
       }) => {
         const attendance = attendanceMap.get(p.id);
         const yearResult = calculateStudentYear(p.rollNumber, rollConfig);
@@ -77,6 +78,8 @@ export default function Reports() {
           "Branch": p.branch || "-",
           "Section": p.section || "-",
           "Year": yearLabel,
+          "Team": p.teamName || "-",
+          "Team Role": p.teamRole || "-",
           "Attendance Status": attendance ? "Present" : "Absent",
           "Date": attendance ? new Date(attendance.attendanceTime).toLocaleDateString() : "-",
           "Time": attendance ? new Date(attendance.attendanceTime).toLocaleTimeString() : "-",

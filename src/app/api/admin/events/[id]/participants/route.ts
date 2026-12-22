@@ -8,9 +8,20 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const { id } = await params;
     const participants = await prisma.eventParticipant.findMany({
       where: { eventId: id },
-      include: { participant: true }
+      include: {
+        participant: true,
+        team: { select: { id: true, name: true, joinCode: true } },
+      }
     });
-    return NextResponse.json({ participants: participants.map((p: { participant: { id: string; name: string; rollNumber: string; branch: string | null; section: string | null; admissionYear: number | null; academicYear: string | null } }) => p.participant) });
+    return NextResponse.json({
+      participants: participants.map((p) => ({
+        ...p.participant,
+        teamId: p.teamId,
+        teamName: p.team?.name ?? null,
+        teamRole: p.teamRole ?? null,
+        teamJoinCode: p.team?.joinCode ?? null,
+      })),
+    });
   } catch (error: unknown) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Unknown error' }, { status: 500 });
   }
