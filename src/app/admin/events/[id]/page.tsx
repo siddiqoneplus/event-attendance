@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
 import ExcelUploader from "@/components/ExcelUploader";
-import { Calendar, MapPin, Activity, QrCode, UserPlus, X, Loader2, StopCircle, CheckCircle2, Award, Trash2, AlertTriangle, Search, SlidersHorizontal, Clock, Zap, BellOff, Link2, Copy, Check, ExternalLink, Download, Users } from "lucide-react";
+import { Calendar, MapPin, Activity, QrCode, UserPlus, X, Loader2, StopCircle, CheckCircle2, Award, Trash2, AlertTriangle, Search, SlidersHorizontal, Clock, Zap, BellOff, Link2, Copy, Check, ExternalLink, Download, Users, UsersRound, Crown, UserMinus, Pencil } from "lucide-react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
 
@@ -35,8 +35,31 @@ interface ParticipantData {
   name: string;
   branch: string | null;
   section: string | null;
+  teamId?: string | null;
   teamName?: string | null;
   teamRole?: string | null;
+  attended?: boolean;
+  attendanceTime?: string | null;
+}
+
+interface TeamMemberData {
+  linkId: string;
+  id: string;
+  rollNumber: string;
+  name: string;
+  branch: string | null;
+  section: string | null;
+  teamRole: string;
+  attended: boolean;
+}
+
+interface TeamData {
+  id: string;
+  name: string;
+  joinCode: string;
+  leaderRollNumber: string;
+  createdAt: string;
+  members: TeamMemberData[];
 }
 
 export default function EventDetails() {
@@ -86,11 +109,29 @@ export default function EventDetails() {
   const [filterBranch, setFilterBranch] = useState("");
   const [filterSection, setFilterSection] = useState("");
   const [filterTeam, setFilterTeam] = useState("");
+  const [filterAttendance, setFilterAttendance] = useState<"" | "PRESENT" | "ABSENT">("");
+
+  // Manual attendance & removal state
+  const [togglingAttendanceId, setTogglingAttendanceId] = useState<string | null>(null);
+  const [removingParticipantId, setRemovingParticipantId] = useState<string | null>(null);
+  const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Teams management state
+  const [eventTeams, setEventTeams] = useState<TeamData[]>([]);
+  const [editingTeam, setEditingTeam] = useState<TeamData | null>(null);
+  const [editTeamName, setEditTeamName] = useState("");
+  const [addMemberId, setAddMemberId] = useState("");
+  const [teamBusy, setTeamBusy] = useState(false);
+  const [teamModalError, setTeamModalError] = useState("");
 
   // Derived unique values for filter dropdowns
   const branches = useMemo(() => [...new Set(participants.map(p => p.branch).filter(Boolean))].sort() as string[], [participants]);
   const sections = useMemo(() => [...new Set(participants.map(p => p.section).filter(Boolean))].sort() as string[], [participants]);
   const teams = useMemo(() => [...new Set(participants.map(p => p.teamName).filter(Boolean))].sort() as string[], [participants]);
+  const unassignedParticipants = useMemo(
+    () => participants.filter(p => !p.teamId),
+    [participants]
+  );
 
   // Filtered participants
   const filteredParticipants = useMemo(() => {
@@ -104,9 +145,12 @@ export default function EventDetails() {
       const matchBranch = !filterBranch || p.branch === filterBranch;
       const matchSection = !filterSection || p.section === filterSection;
       const matchTeam = !filterTeam || p.teamName === filterTeam;
-      return matchSearch && matchBranch && matchSection && matchTeam;
+      const matchAttendance =
+        !filterAttendance ||
+        (filterAttendance === "PRESENT" ? Boolean(p.attended) : !p.attended);
+      return matchSearch && matchBranch && matchSection && matchTeam && matchAttendance;
     });
-  }, [participants, search, filterBranch, filterSection, filterTeam]);
+  }, [participants, search, filterBranch, filterSection, filterTeam, filterAttendance]);
 
   const fetchEvent = useCallback(async () => {
     const res = await fetch(`/api/admin/events/${params.id}`);
@@ -142,6 +186,17 @@ export default function EventDetails() {
     const res = await fetch(`/api/admin/events/${params.id}/participants`);
     const data = await res.json();
     if (data.participants) setParticipants(data.participants);
+  }, [params.id]);
+
+  const fetchTeams = useCallback(async () => {
+    const res = await fetch(`/api/admin/events/${params.id}/teams`);
+    const data = await res.json();
+    if (data.teams) {
+      setEventTeams(data.teams);
+      setEditingTeam(prev =>
+        prev ? data.teams.find((t: TeamData) => t.id === prev.id) || null : null
+      );
+    }
   }, [params.id]);
 
   const handleSaveSchedule = async () => {
@@ -360,11 +415,128 @@ export default function EventDetails() {
     setNewParticipant({ rollNumber: "", name: "", branch: "", section: "" });
   };
 
+  const refreshAllEventData = useCallback(async () => {
+    await Promise.all([fetchEvent(), fetchParticipants(), fetchTeams()]);
+  }, [fetchEvent, fetchParticipants, fetchTeams]);
+
+  const handleToggleAttendance = async (p: ParticipantData) => {
+    const nextStatus = p.attended ? "ABSENT" : "PRESENT";
+    setTogglingAttendanceId(p.id);
+    setActionBanner(null);
+    try {
+      const res = await fetch(`/api/admin/events/${params.id}/attendance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ participantId: p.id, status: nextStatus }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setActionBanner({ type: "err", text: data.error || "Failed to update attendance." });
+        return;
+      }
+      setActionBanner({
+        type: "ok",
+        text: `${p.name} (${p.rollNumber}) marked ${nextStatus}.`,
+      });
+      await refreshAllEventData();
+    } catch {
+      setActionBanner({ type: "err", text: "Network error while updating attendance." });
+    } finally {
+      setTogglingAttendanceId(null);
+    }
+  };
+
+  const handleRemoveParticipant = async (p: ParticipantData) => {
+    if (!confirm(`Remove ${p.name} (${p.rollNumber}) from this event? Their attendance for this event will also be removed.`)) {
+      return;
+    }
+    setRemovingParticipantId(p.id);
+    setActionBanner(null);
+    try {
+      const res = await fetch(
+        `/api/admin/events/${params.id}/participants?participantId=${encodeURIComponent(p.id)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setActionBanner({ type: "err", text: data.error || "Failed to remove participant." });
+        return;
+      }
+      setActionBanner({ type: "ok", text: `Removed ${p.name} from this event.` });
+      await refreshAllEventData();
+    } catch {
+      setActionBanner({ type: "err", text: "Network error while removing participant." });
+    } finally {
+      setRemovingParticipantId(null);
+    }
+  };
+
+  const handleTeamPatch = async (payload: Record<string, unknown>, successText?: string) => {
+    setTeamBusy(true);
+    setTeamModalError("");
+    try {
+      const res = await fetch(`/api/admin/events/${params.id}/teams`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTeamModalError(data.error || "Failed to update team.");
+        return false;
+      }
+      if (successText) setActionBanner({ type: "ok", text: successText });
+      await refreshAllEventData();
+      return true;
+    } catch {
+      setTeamModalError("Network error while updating team.");
+      return false;
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
+  const handleDeleteTeam = async (team: TeamData, mode: "dissolve" | "remove_all") => {
+    const promptMsg =
+      mode === "dissolve"
+        ? `Dissolve team "${team.name}"? All ${team.members.length} members will stay registered as individuals.`
+        : `Delete team "${team.name}" AND remove all ${team.members.length} members and their attendance from this event?`;
+    if (!confirm(promptMsg)) return;
+
+    setTeamBusy(true);
+    setActionBanner(null);
+    try {
+      const res = await fetch(
+        `/api/admin/events/${params.id}/teams?teamId=${encodeURIComponent(team.id)}&mode=${mode}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setActionBanner({ type: "err", text: data.error || "Failed to delete team." });
+        return;
+      }
+      setEditingTeam(null);
+      setActionBanner({
+        type: "ok",
+        text:
+          mode === "dissolve"
+            ? `Team "${team.name}" dissolved (members kept in event).`
+            : `Team "${team.name}" and its members removed from event.`,
+      });
+      await refreshAllEventData();
+    } catch {
+      setActionBanner({ type: "err", text: "Network error while updating team." });
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchEvent();
     fetchParticipants();
-  }, [fetchEvent, fetchParticipants]);
+    fetchTeams();
+  }, [fetchEvent, fetchParticipants, fetchTeams]);
 
   if (!event) return <div className="p-8 text-center text-slate-500">Loading...</div>;
 
@@ -441,7 +613,7 @@ export default function EventDetails() {
 
       {/* Tabs */}
       <div className="flex border-b border-slate-200 dark:border-slate-700 overflow-x-auto">
-        {['overview', 'participants', 'registration', 'attendance', 'schedule'].map((tab) => (
+        {['overview', 'participants', 'teams', 'registration', 'attendance', 'schedule'].map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
@@ -449,6 +621,16 @@ export default function EventDetails() {
           >
             {tab === 'schedule' ? (
               <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" />Schedule</span>
+            ) : tab === 'teams' ? (
+              <span className="flex items-center gap-1.5">
+                <UsersRound className="w-3.5 h-3.5" />
+                Teams
+                {eventTeams.length > 0 && (
+                  <span className="px-1.5 py-0.5 text-[11px] rounded-full bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 font-semibold">
+                    {eventTeams.length}
+                  </span>
+                )}
+              </span>
             ) : tab === 'registration' ? (
               <span className="flex items-center gap-1.5">
                 <Link2 className="w-3.5 h-3.5" />
@@ -849,9 +1031,123 @@ export default function EventDetails() {
           </div>
         )}
 
+        {activeTab === 'teams' && (
+          <div className="space-y-4">
+            {actionBanner && (
+              <div className={`p-3.5 rounded-xl text-sm font-medium flex items-center justify-between ${
+                actionBanner.type === 'ok'
+                  ? 'bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800'
+                  : 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800'
+              }`}>
+                <span>{actionBanner.text}</span>
+                <button type="button" onClick={() => setActionBanner(null)} className="opacity-70 hover:opacity-100">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {eventTeams.length === 0 ? (
+              <div className="glass-panel rounded-2xl p-12 text-center space-y-2">
+                <UsersRound className="w-12 h-12 mx-auto text-slate-300 dark:text-slate-600" />
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-white">No Teams Registered</h3>
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  Enable Team or Both mode in Self-Registration to collect team registrations.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {eventTeams.map((team) => {
+                  const presentCount = team.members.filter(m => m.attended).length;
+                  return (
+                    <div key={team.id} className="glass-panel rounded-2xl p-5 flex flex-col justify-between space-y-4">
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <h3 className="text-lg font-bold text-slate-900 dark:text-white">{team.name}</h3>
+                            <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                              Code: <span className="font-bold text-blue-600 dark:text-blue-400">{team.joinCode}</span> • {team.members.length} {team.members.length === 1 ? 'member' : 'members'} • {presentCount} present
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTeam(team);
+                              setEditTeamName(team.name);
+                              setAddMemberId("");
+                              setTeamModalError("");
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 dark:bg-blue-900/20 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-300 rounded-lg text-xs font-semibold transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> Edit
+                          </button>
+                        </div>
+
+                        <div className="divide-y divide-slate-200/70 dark:divide-slate-700/60 rounded-xl border border-slate-200/80 dark:border-slate-700/60 overflow-hidden bg-white/50 dark:bg-slate-900/40">
+                          {team.members.map((m) => (
+                            <div key={m.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0">
+                                <p className="font-semibold text-slate-800 dark:text-slate-200 truncate flex items-center gap-1.5">
+                                  {m.teamRole === 'LEADER' && <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
+                                  {m.name}
+                                </p>
+                                <p className="font-mono text-slate-500">
+                                  {m.rollNumber}{m.branch ? ` • ${m.branch}` : ''}
+                                </p>
+                              </div>
+                              <span className={`px-2 py-0.5 rounded font-semibold shrink-0 ${
+                                m.attended
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
+                                  : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                              }`}>
+                                {m.attended ? 'Present' : 'Absent'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                        <button
+                          type="button"
+                          disabled={teamBusy}
+                          onClick={() => handleDeleteTeam(team, "dissolve")}
+                          className="flex-1 px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-semibold transition-colors disabled:opacity-50"
+                        >
+                          Dissolve Team
+                        </button>
+                        <button
+                          type="button"
+                          disabled={teamBusy}
+                          onClick={() => handleDeleteTeam(team, "remove_all")}
+                          className="px-3 py-2 bg-red-50 dark:bg-red-900/20 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 rounded-xl text-xs font-semibold transition-colors disabled:opacity-50"
+                        >
+                          Remove All
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {activeTab === 'participants' && (
           <div className="space-y-6">
             <ExcelUploader eventId={event.id} onUploadSuccess={() => { fetchEvent(); fetchParticipants(); }} />
+
+            {actionBanner && (
+              <div className={`p-3.5 rounded-xl text-sm font-medium flex items-center justify-between ${
+                actionBanner.type === 'ok'
+                  ? 'bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800'
+                  : 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800'
+              }`}>
+                <span>{actionBanner.text}</span>
+                <button type="button" onClick={() => setActionBanner(null)} className="opacity-70 hover:opacity-100">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
             
             <div className="glass-panel rounded-2xl overflow-hidden">
               {/* Header row */}
@@ -917,9 +1213,18 @@ export default function EventDetails() {
                       {teams.map(t => <option key={t} value={t}>{t}</option>)}
                     </select>
                   )}
-                  {(search || filterBranch || filterSection || filterTeam) && (
+                  <select
+                    value={filterAttendance}
+                    onChange={e => setFilterAttendance(e.target.value as "" | "PRESENT" | "ABSENT")}
+                    className="px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+                  >
+                    <option value="">All Attendance</option>
+                    <option value="PRESENT">Present Only</option>
+                    <option value="ABSENT">Absent Only</option>
+                  </select>
+                  {(search || filterBranch || filterSection || filterTeam || filterAttendance) && (
                     <button
-                      onClick={() => { setSearch(""); setFilterBranch(""); setFilterSection(""); setFilterTeam(""); }}
+                      onClick={() => { setSearch(""); setFilterBranch(""); setFilterSection(""); setFilterTeam(""); setFilterAttendance(""); }}
                       className="px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors border border-red-200 dark:border-red-800"
                     >
                       Clear
@@ -939,7 +1244,8 @@ export default function EventDetails() {
                       <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase">Branch</th>
                       <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase">Section</th>
                       <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase">Team</th>
-                      <th className="p-3 border-b dark:border-slate-700 w-28"></th>
+                      <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase">Attendance</th>
+                      <th className="p-3 border-b dark:border-slate-700 text-xs font-semibold text-slate-500 uppercase text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
@@ -972,19 +1278,54 @@ export default function EventDetails() {
                             </span>
                           ) : <span className="text-slate-400">—</span>}
                         </td>
-                        <td className="p-3 w-28 text-right">
-                          <Link
-                            href={`/admin/participants/${p.id}`}
-                            className="text-xs text-blue-500 dark:text-blue-400 opacity-0 group-hover:opacity-100 transition-opacity font-medium"
+                        <td className="p-3">
+                          <button
+                            type="button"
+                            disabled={togglingAttendanceId === p.id}
+                            onClick={() => handleToggleAttendance(p)}
+                            title={p.attended ? "Click to mark Absent" : "Click to mark Present"}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-colors disabled:opacity-50 ${
+                              p.attended
+                                ? "bg-emerald-100 hover:bg-emerald-200 text-emerald-700 dark:bg-emerald-900/30 dark:hover:bg-emerald-900/50 dark:text-emerald-400"
+                                : "bg-slate-100 hover:bg-blue-100 text-slate-600 hover:text-blue-700 dark:bg-slate-800 dark:hover:bg-blue-900/30 dark:text-slate-400 dark:hover:text-blue-300"
+                            }`}
                           >
-                            View Profile →
-                          </Link>
+                            {togglingAttendanceId === p.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-3 h-3" />
+                            )}
+                            {p.attended ? "Present" : "Mark Present"}
+                          </button>
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <Link
+                              href={`/admin/participants/${p.id}`}
+                              className="text-xs text-blue-500 dark:text-blue-400 hover:underline font-medium"
+                            >
+                              Profile
+                            </Link>
+                            <button
+                              type="button"
+                              disabled={removingParticipantId === p.id}
+                              onClick={() => handleRemoveParticipant(p)}
+                              title="Remove from event"
+                              className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors disabled:opacity-50"
+                            >
+                              {removingParticipantId === p.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
                     {filteredParticipants.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="p-10 text-center text-slate-500">
+                        <td colSpan={8} className="p-10 text-center text-slate-500">
                           {participants.length === 0 ? 'No participants registered yet.' : 'No participants match your search.'}
                         </td>
                       </tr>
@@ -1007,6 +1348,151 @@ export default function EventDetails() {
           </div>
         )}
       </div>
+
+      {/* Edit Team Modal */}
+      {editingTeam && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-700">
+            <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-700">
+              <h3 className="font-bold text-lg text-slate-900 dark:text-white flex items-center gap-2">
+                <UsersRound className="w-5 h-5 text-blue-500" />
+                Edit Team
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTeam(null)}
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+              >
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5 max-h-[80vh] overflow-y-auto">
+              {teamModalError && (
+                <div className="p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-xl text-red-700 dark:text-red-300 text-sm">
+                  {teamModalError}
+                </div>
+              )}
+
+              {/* Rename Team */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold uppercase text-slate-500">Team Name</label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={editTeamName}
+                    onChange={e => setEditTeamName(e.target.value)}
+                    className="flex-1 px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={teamBusy || !editTeamName.trim() || editTeamName.trim() === editingTeam.name}
+                    onClick={() =>
+                      handleTeamPatch(
+                        { teamId: editingTeam.id, name: editTeamName.trim() },
+                        `Team renamed to "${editTeamName.trim()}".`
+                      )
+                    }
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold disabled:opacity-50"
+                  >
+                    Rename
+                  </button>
+                </div>
+              </div>
+
+              {/* Members */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold uppercase text-slate-500">
+                  Team Members ({editingTeam.members.length})
+                </label>
+                <div className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                  {editingTeam.members.map(m => (
+                    <div key={m.id} className="p-3 flex items-center justify-between gap-3 text-sm bg-slate-50/60 dark:bg-slate-800/40">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                          {m.teamRole === 'LEADER' && <Crown className="w-4 h-4 text-amber-500 shrink-0" />}
+                          {m.name}
+                        </p>
+                        <p className="text-xs font-mono text-slate-500">{m.rollNumber}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {m.teamRole !== 'LEADER' && (
+                          <button
+                            type="button"
+                            disabled={teamBusy}
+                            onClick={() =>
+                              handleTeamPatch(
+                                { teamId: editingTeam.id, leaderParticipantId: m.id },
+                                `${m.name} promoted to Team Leader.`
+                              )
+                            }
+                            title="Make Team Leader"
+                            className="px-2.5 py-1 bg-amber-50 dark:bg-amber-900/20 hover:bg-amber-100 text-amber-700 dark:text-amber-300 rounded-lg text-xs font-semibold"
+                          >
+                            Make Leader
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={teamBusy}
+                          onClick={() =>
+                            handleTeamPatch(
+                              { teamId: editingTeam.id, removeParticipantId: m.id },
+                              `Removed ${m.name} from team.`
+                            )
+                          }
+                          title="Remove from team (keeps in event)"
+                          className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg"
+                        >
+                          <UserMinus className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Add Existing Unassigned Participant */}
+              {unassignedParticipants.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold uppercase text-slate-500">
+                    Add Unassigned Participant to Team
+                  </label>
+                  <div className="flex gap-2">
+                    <select
+                      value={addMemberId}
+                      onChange={e => setAddMemberId(e.target.value)}
+                      className="flex-1 px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="">Select student...</option>
+                      {unassignedParticipants.map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.rollNumber} — {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={teamBusy || !addMemberId}
+                      onClick={async () => {
+                        const ok = await handleTeamPatch(
+                          { teamId: editingTeam.id, addParticipantId: addMemberId },
+                          "Added member to team."
+                        );
+                        if (ok) setAddMemberId("");
+                      }}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold disabled:opacity-50"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Participant Modal */}
       {isAddModalOpen && (

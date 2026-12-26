@@ -32,3 +32,73 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Unknown error' }, { status: 500 });
   }
 }
+
+/**
+ * POST /api/admin/events/[id]/attendance
+ * Body: { participantId: string, status: 'PRESENT' | 'ABSENT' }
+ * Lets an admin manually mark a registered participant PRESENT or ABSENT.
+ */
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
+  try {
+    const { id: eventId } = await params;
+    const body = await request.json();
+    const participantId = typeof body.participantId === 'string' ? body.participantId.trim() : '';
+    const status = body.status === 'PRESENT' || body.status === 'ABSENT' ? body.status : null;
+
+    if (!participantId || !status) {
+      return NextResponse.json(
+        { error: 'participantId and status (PRESENT or ABSENT) are required.' },
+        { status: 400 }
+      );
+    }
+
+    const link = await prisma.eventParticipant.findUnique({
+      where: {
+        eventId_participantId: { eventId, participantId },
+      },
+      select: { id: true },
+    });
+
+    if (!link) {
+      return NextResponse.json(
+        { error: 'Participant is not registered for this event.' },
+        { status: 404 }
+      );
+    }
+
+    if (status === 'PRESENT') {
+      const attendance = await prisma.attendance.upsert({
+        where: {
+          eventId_participantId: { eventId, participantId },
+        },
+        update: {
+          scanStatus: 'PRESENT',
+          scannedBy: auth.user.id,
+          deviceInfo: 'Admin Manual Override',
+          attendanceTime: new Date(),
+        },
+        create: {
+          eventId,
+          participantId,
+          scannedBy: auth.user.id,
+          deviceInfo: 'Admin Manual Override',
+          scanStatus: 'PRESENT',
+        },
+      });
+      return NextResponse.json({ success: true, status: 'PRESENT', attendanceTime: attendance.attendanceTime });
+    }
+
+    await prisma.attendance.deleteMany({
+      where: { eventId, participantId },
+    });
+    return NextResponse.json({ success: true, status: 'ABSENT', attendanceTime: null });
+  } catch (error: unknown) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : 'Unknown error' },
+      { status: 500 }
+    );
+  }
+}
