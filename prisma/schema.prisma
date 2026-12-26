@@ -44,6 +44,7 @@ model Event {
   maxTeams              Int?
   allowedBranches       String[]
   registrationDeadline  DateTime?
+  certConfig            String?   // Per-event certificate template + layout JSON
 
   participants     EventParticipant[]
   attendance       Attendance[]

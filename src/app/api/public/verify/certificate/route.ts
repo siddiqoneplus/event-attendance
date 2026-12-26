@@ -33,6 +33,7 @@ export async function GET(request: Request) {
             name: true,
             date: true,
             venue: true,
+            certConfig: true,
           },
         },
       },
@@ -45,11 +46,13 @@ export async function GET(request: Request) {
       );
     }
 
-    const [savedConfig, eventLink] = await Promise.all([
-      prisma.settings.findUnique({
-        where: { key: `cert_config_${attendance.event.id}` },
-        select: { value: true },
-      }),
+    const [legacyConfig, eventLink] = await Promise.all([
+      attendance.event.certConfig
+        ? Promise.resolve(null)
+        : prisma.settings.findUnique({
+            where: { key: `cert_config_${attendance.event.id}` },
+            select: { value: true },
+          }),
       prisma.eventParticipant.findUnique({
         where: {
           eventId_participantId: {
@@ -61,14 +64,15 @@ export async function GET(request: Request) {
       }),
     ]);
 
-    if (!savedConfig) {
+    const rawConfig = attendance.event.certConfig ?? legacyConfig?.value ?? null;
+    if (!rawConfig) {
       return NextResponse.json(
         { error: 'Certificate template has not been configured for this event yet.' },
         { status: 404 }
       );
     }
 
-    const certConfig = JSON.parse(savedConfig.value) as {
+    const certConfig = JSON.parse(rawConfig) as {
       templateBase64?: string | null;
       allowPublicDownload?: boolean;
     };
@@ -93,7 +97,13 @@ export async function GET(request: Request) {
         ...attendance.participant,
         teamName: eventLink?.team?.name ?? null,
       },
-      event: attendance.event,
+      event: {
+        id: attendance.event.id,
+        eventId: attendance.event.eventId,
+        name: attendance.event.name,
+        date: attendance.event.date,
+        venue: attendance.event.venue,
+      },
       certConfig,
     });
   } catch (error: unknown) {

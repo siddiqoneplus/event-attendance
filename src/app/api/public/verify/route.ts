@@ -6,7 +6,7 @@ interface ParsedCertMeta {
   allowPublicDownload: boolean;
 }
 
-function parseCertMeta(rawValue: string | undefined): ParsedCertMeta {
+function parseCertMeta(rawValue: string | null | undefined): ParsedCertMeta {
   if (!rawValue) return { hasTemplate: false, allowPublicDownload: false };
   try {
     const parsed = JSON.parse(rawValue) as {
@@ -58,6 +58,7 @@ export async function GET(request: Request) {
               endTime: true,
               venue: true,
               status: true,
+              certConfig: true,
             },
           },
         },
@@ -70,11 +71,15 @@ export async function GET(request: Request) {
         );
       }
 
-      const setting = await prisma.settings.findUnique({
-        where: { key: `cert_config_${attendance.event.id}` },
-        select: { value: true },
-      });
-      const meta = parseCertMeta(setting?.value);
+      let rawConfig: string | null = attendance.event.certConfig ?? null;
+      if (!rawConfig) {
+        const setting = await prisma.settings.findUnique({
+          where: { key: `cert_config_${attendance.event.id}` },
+          select: { value: true },
+        });
+        rawConfig = setting?.value ?? null;
+      }
+      const meta = parseCertMeta(rawConfig);
 
       return NextResponse.json({
         mode: 'cert',
@@ -83,7 +88,16 @@ export async function GET(request: Request) {
           attendanceId: attendance.id,
           attendanceTime: attendance.attendanceTime,
           participant: attendance.participant,
-          event: attendance.event,
+          event: {
+            id: attendance.event.id,
+            eventId: attendance.event.eventId,
+            name: attendance.event.name,
+            date: attendance.event.date,
+            startTime: attendance.event.startTime,
+            endTime: attendance.event.endTime,
+            venue: attendance.event.venue,
+            status: attendance.event.status,
+          },
           certificateAvailable: meta.hasTemplate && meta.allowPublicDownload,
         },
       });
@@ -123,25 +137,32 @@ export async function GET(request: Request) {
             endTime: true,
             venue: true,
             status: true,
+            certConfig: true,
           },
         },
       },
     });
 
-    const uniqueEventIds = Array.from(new Set(attendances.map((a) => a.event.id)));
+    const missingLegacyIds = Array.from(
+      new Set(
+        attendances
+          .filter((a) => !a.event.certConfig)
+          .map((a) => a.event.id)
+      )
+    );
     const certSettings =
-      uniqueEventIds.length > 0
+      missingLegacyIds.length > 0
         ? await prisma.settings.findMany({
             where: {
-              key: { in: uniqueEventIds.map((id) => `cert_config_${id}`) },
+              key: { in: missingLegacyIds.map((id) => `cert_config_${id}`) },
             },
             select: { key: true, value: true },
           })
         : [];
 
-    const metaMap = new Map<string, ParsedCertMeta>();
+    const legacyMap = new Map<string, string>();
     for (const s of certSettings) {
-      metaMap.set(s.key.replace('cert_config_', ''), parseCertMeta(s.value));
+      legacyMap.set(s.key.replace('cert_config_', ''), s.value);
     }
 
     return NextResponse.json({
@@ -154,12 +175,23 @@ export async function GET(request: Request) {
         academicYear: participant.academicYear,
       },
       records: attendances.map((a) => {
-        const meta = metaMap.get(a.event.id);
+        const meta = parseCertMeta(
+          a.event.certConfig ?? legacyMap.get(a.event.id)
+        );
         return {
           attendanceId: a.id,
           attendanceTime: a.attendanceTime,
-          event: a.event,
-          certificateAvailable: Boolean(meta?.hasTemplate && meta?.allowPublicDownload),
+          event: {
+            id: a.event.id,
+            eventId: a.event.eventId,
+            name: a.event.name,
+            date: a.event.date,
+            startTime: a.event.startTime,
+            endTime: a.event.endTime,
+            venue: a.event.venue,
+            status: a.event.status,
+          },
+          certificateAvailable: meta.hasTemplate && meta.allowPublicDownload,
         };
       }),
     });

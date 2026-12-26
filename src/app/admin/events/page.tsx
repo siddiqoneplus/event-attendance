@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Plus, Search, Calendar, MapPin, Users, Activity } from "lucide-react";
+import { Plus, Search, Calendar, MapPin, Users, Activity, Award } from "lucide-react";
 
 interface EventItem {
   id: string; eventId: string; name: string; date: string; startTime: string;
@@ -115,12 +115,20 @@ export default function EventsList() {
                       </div>
                     </td>
                     <td className="p-4 text-right">
-                      <Link 
-                        href={`/admin/events/${event.id}`}
-                        className="text-blue-600 dark:text-blue-400 text-sm font-medium hover:underline"
-                      >
-                        Manage
-                      </Link>
+                      <div className="inline-flex items-center gap-3">
+                        <Link
+                          href={`/admin/events/${event.id}/certificates`}
+                          className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 text-xs font-semibold hover:underline"
+                        >
+                          <Award className="w-3.5 h-3.5" /> Certificates
+                        </Link>
+                        <Link 
+                          href={`/admin/events/${event.id}`}
+                          className="text-blue-600 dark:text-blue-400 text-sm font-medium hover:underline"
+                        >
+                          Manage
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 ))}

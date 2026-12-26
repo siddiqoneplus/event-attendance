@@ -9,7 +9,19 @@ export async function GET() {
   try {
     const events = await prisma.event.findMany({
       orderBy: { createdAt: 'desc' },
-      include: {
+      select: {
+        id: true,
+        eventId: true,
+        name: true,
+        description: true,
+        date: true,
+        startTime: true,
+        endTime: true,
+        venue: true,
+        status: true,
+        registrationOpen: true,
+        registrationMode: true,
+        createdAt: true,
         _count: {
           select: { participants: true, attendance: true }
         }

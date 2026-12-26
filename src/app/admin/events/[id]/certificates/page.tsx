@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowLeft, Upload, Download, Award, Users, Sliders,
-  CheckCircle2, AlertCircle, Loader2, Eye, ImageIcon, QrCode, ExternalLink, MousePointerClick
+  CheckCircle2, AlertCircle, Loader2, Eye, ImageIcon, QrCode, ExternalLink, MousePointerClick, Trash2
 } from "lucide-react";
 import JSZip from "jszip";
 import { saveAs } from "file-saver";
@@ -20,6 +20,7 @@ import {
 
 interface EventInfo {
   id: string;
+  eventId?: string;
   name: string;
   date: string;
   venue: string | null;
@@ -34,6 +35,7 @@ export default function CertificatesPage() {
   const [config, setConfig] = useState<CertConfig>(DEFAULT_CERT_CONFIG);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState({ type: "", text: "" });
@@ -53,16 +55,32 @@ export default function CertificatesPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const templateImgRef = useRef<HTMLImageElement | null>(null);
 
-  // ─── Load event + saved config ────────────────────────────────
+  // ─── Load event + saved config (strictly isolated per eventId) ──
   useEffect(() => {
+    let active = true;
     fetch(`/api/admin/events/${params.id}/certificates`)
       .then(r => r.json())
       .then(data => {
+        if (!active) return;
         if (data.event) setEvent(data.event);
-        if (data.attendees) setAttendees(data.attendees);
-        if (data.certConfig) setConfig(prev => ({ ...prev, ...data.certConfig }));
+        setAttendees(Array.isArray(data.attendees) ? data.attendees : []);
+        setConfig(
+          data.certConfig
+            ? { ...DEFAULT_CERT_CONFIG, ...data.certConfig }
+            : DEFAULT_CERT_CONFIG
+        );
+        setPreviewAttendee(null);
+        setPreviewName("Student Full Name");
+        setMessage({ type: "", text: "" });
+        if (fileInputRef.current) fileInputRef.current.value = "";
         setLoading(false);
+      })
+      .catch(() => {
+        if (active) setLoading(false);
       });
+    return () => {
+      active = false;
+    };
   }, [params.id]);
 
   // ─── Cache loaded template image for smooth drag-to-place ─────
@@ -169,9 +187,33 @@ export default function CertificatesPage() {
     reader.onload = ev => {
       const base64 = ev.target?.result as string;
       setConfig(prev => ({ ...prev, templateBase64: base64 }));
-      setMessage({ type: "success", text: `Template "${file.name}" loaded!` });
+      setMessage({ type: "success", text: `Template "${file.name}" loaded! Click Save Configuration to store it for this event.` });
     };
     reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  // ─── Remove certificate config for this event only ─────────────
+  const handleRemoveTemplate = async () => {
+    if (!confirm(`Remove the certificate template for "${event?.name || "this event"}"? Other events will not be affected.`)) {
+      return;
+    }
+    setRemoving(true);
+    setMessage({ type: "", text: "" });
+    try {
+      const res = await fetch(`/api/admin/events/${params.id}/certificates`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Failed to remove");
+      setConfig(DEFAULT_CERT_CONFIG);
+      templateImgRef.current = null;
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setMessage({ type: "success", text: "Certificate template removed for this event." });
+    } catch {
+      setMessage({ type: "error", text: "Failed to remove certificate template." });
+    } finally {
+      setRemoving(false);
+    }
   };
 
   // ─── Save config to MongoDB ────────────────────────────────────
@@ -325,11 +367,18 @@ export default function CertificatesPage() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Template Upload */}
           <div className="glass-panel rounded-2xl p-6 space-y-4">
-            <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <ImageIcon className="w-5 h-5 text-blue-500" /> Certificate Template
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <ImageIcon className="w-5 h-5 text-blue-500" /> Certificate Template
+              </h3>
+              {event?.eventId && (
+                <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-mono font-bold rounded">
+                  {event.eventId}
+                </span>
+              )}
+            </div>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Upload a PNG or JPG image as your certificate background. Your college logo, border, and decorative elements should already be in this image.
+              Upload a PNG or JPG template dedicated to <strong>{event?.name}</strong>. Each event stores its own independent certificate template.
             </p>
 
             <div
@@ -339,7 +388,7 @@ export default function CertificatesPage() {
               {config.templateBase64 ? (
                 <>
                   <CheckCircle2 className="w-10 h-10 text-green-500" />
-                  <p className="text-sm font-medium text-green-700 dark:text-green-400">Template loaded! Click to replace.</p>
+                  <p className="text-sm font-medium text-green-700 dark:text-green-400">Template loaded for this event! Click to replace.</p>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={config.templateBase64!} alt="Template" className="w-full max-h-40 object-contain rounded-lg mt-2 shadow" />
                 </>
@@ -352,6 +401,18 @@ export default function CertificatesPage() {
               )}
             </div>
             <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleTemplateUpload} />
+
+            {config.templateBase64 && (
+              <button
+                type="button"
+                onClick={handleRemoveTemplate}
+                disabled={removing}
+                className="w-full flex items-center justify-center gap-2 py-2 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-xl text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                {removing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                Remove Template for This Event
+              </button>
+            )}
           </div>
 
           {/* Text Positioning */}

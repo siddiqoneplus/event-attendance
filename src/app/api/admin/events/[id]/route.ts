@@ -10,7 +10,28 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const { id } = await params;
     const event = await prisma.event.findUnique({
       where: { id },
-      include: {
+      select: {
+        id: true,
+        eventId: true,
+        name: true,
+        description: true,
+        date: true,
+        startTime: true,
+        endTime: true,
+        venue: true,
+        status: true,
+        createdBy: true,
+        createdAt: true,
+        scheduledActivateAt: true,
+        scheduledDeactivateAt: true,
+        registrationOpen: true,
+        registrationMode: true,
+        minTeamSize: true,
+        maxTeamSize: true,
+        maxParticipants: true,
+        maxTeams: true,
+        allowedBranches: true,
+        registrationDeadline: true,
         _count: {
           select: { participants: true, attendance: true, teams: true }
         }
