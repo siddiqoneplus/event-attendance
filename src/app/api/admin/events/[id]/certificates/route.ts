@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
+import { recordAuditLog } from '@/lib/auditLog';
 
 // GET: returns event info + all present attendees + this event's own certConfig
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -89,13 +90,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const { id } = await params;
     const config = await request.json();
 
-    await prisma.event.update({
+    const updated = await prisma.event.update({
       where: { id },
       data: { certConfig: JSON.stringify(config) },
+      select: { name: true, eventId: true },
     });
 
     // Clean up any legacy Settings key for this event so event.certConfig is single source of truth
     await prisma.settings.deleteMany({ where: { key: `cert_config_${id}` } });
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'CERTIFICATE_CONFIG_SAVED',
+      eventId: id,
+      details: `Saved certificate template & layout for "${updated.name}" (${updated.eventId})`,
+      request,
+    });
 
     return NextResponse.json({ success: true });
   } catch (error: unknown) {
@@ -104,18 +114,27 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 }
 
 // DELETE: remove/reset certificate config for this single event only
-export async function DELETE(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAdmin();
   if (!auth.ok) return auth.response;
 
   try {
     const { id } = await params;
 
-    await prisma.event.update({
+    const updated = await prisma.event.update({
       where: { id },
       data: { certConfig: null },
+      select: { name: true, eventId: true },
     });
     await prisma.settings.deleteMany({ where: { key: `cert_config_${id}` } });
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'CERTIFICATE_CONFIG_REMOVED',
+      eventId: id,
+      details: `Removed certificate template for "${updated.name}" (${updated.eventId})`,
+      request,
+    });
 
     return NextResponse.json({ success: true });
   } catch (error: unknown) {

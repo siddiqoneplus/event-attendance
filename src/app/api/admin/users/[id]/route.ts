@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
+import { recordAuditLog } from '@/lib/auditLog';
 import bcrypt from 'bcryptjs';
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -46,6 +47,20 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       }
     });
 
+    const changed: string[] = [];
+    if (role) changed.push(`role=${role}`);
+    if (status) changed.push(`status=${status}`);
+    if (password) changed.push('password reset');
+    if (name) changed.push('name');
+    if (username) changed.push('username');
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'USER_UPDATED',
+      details: `Updated user ${updatedUser.name} (@${updatedUser.username})${changed.length ? ` [${changed.join(', ')}]` : ''}`,
+      request,
+    });
+
     return NextResponse.json({ user: updatedUser });
   } catch (error: unknown) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Unknown error' }, { status: 500 });
@@ -61,8 +76,22 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     if (auth.user.id === id) {
       return NextResponse.json({ error: 'You cannot delete your own admin account' }, { status: 400 });
     }
+    const target = await prisma.user.findUnique({
+      where: { id },
+      select: { name: true, username: true, role: true },
+    });
     await prisma.eventVolunteer.deleteMany({ where: { userId: id } });
     await prisma.user.delete({ where: { id } });
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'USER_DELETED',
+      details: target
+        ? `Deleted ${target.role} user ${target.name} (@${target.username})`
+        : `Deleted user ${id}`,
+      request,
+    });
+
     return NextResponse.json({ success: true });
   } catch (error: unknown) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Unknown error' }, { status: 500 });

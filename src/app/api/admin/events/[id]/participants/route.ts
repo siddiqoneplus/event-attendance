@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
 import { invalidatePublicEventCache } from '@/lib/publicEventCache';
+import { recordAuditLog } from '@/lib/auditLog';
 
 import crypto from 'crypto';
 
@@ -131,6 +132,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     
     addedCount = newLinksData.length;
 
+    if (addedCount > 0) {
+      await recordAuditLog({
+        userId: auth.user.id,
+        action: 'PARTICIPANTS_ADDED',
+        eventId: id,
+        details: `Added ${addedCount} participant${addedCount === 1 ? '' : 's'} to event`,
+        request,
+      });
+    }
+
     return NextResponse.json({ success: true, addedCount });
   } catch (error: unknown) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Unknown error' }, { status: 500 });
@@ -156,7 +167,12 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 
     const link = await prisma.eventParticipant.findUnique({
       where: { eventId_participantId: { eventId, participantId } },
-      select: { id: true, teamId: true, teamRole: true },
+      select: {
+        id: true,
+        teamId: true,
+        teamRole: true,
+        participant: { select: { name: true, rollNumber: true } },
+      },
     });
 
     if (!link) {
@@ -194,6 +210,14 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
       select: { eventId: true },
     });
     invalidatePublicEventCache(eventId, event?.eventId);
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'PARTICIPANT_REMOVED',
+      eventId,
+      details: `Removed ${link.participant.name} (${link.participant.rollNumber}) from event`,
+      request,
+    });
 
     return NextResponse.json({ success: true });
   } catch (error: unknown) {

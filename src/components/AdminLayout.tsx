@@ -12,7 +12,8 @@ import {
   Menu,
   FileSpreadsheet,
   Loader2,
-  GitMerge
+  GitMerge,
+  ScrollText
 } from "lucide-react";
 import CommandPalette from "./CommandPalette";
 
@@ -49,6 +50,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     { name: "Roll Number Settings", href: "/admin/settings/roll-number", icon: Settings },
     { name: "Reports", href: "/admin/reports", icon: FileSpreadsheet },
     { name: "Merge Duplicates", href: "/admin/participants/duplicates", icon: GitMerge },
+    { name: "Audit Logs", href: "/admin/audit-logs", icon: ScrollText },
   ];
 
   if (!user) return (

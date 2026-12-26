@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
+import { recordAuditLog } from '@/lib/auditLog';
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAdmin();
@@ -59,7 +60,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       where: {
         eventId_participantId: { eventId, participantId },
       },
-      select: { id: true },
+      select: {
+        id: true,
+        participant: { select: { name: true, rollNumber: true } },
+      },
     });
 
     if (!link) {
@@ -88,11 +92,25 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           scanStatus: 'PRESENT',
         },
       });
+      await recordAuditLog({
+        userId: auth.user.id,
+        action: 'ATTENDANCE_MANUAL_OVERRIDE',
+        eventId,
+        details: `Manually marked ${link.participant.name} (${link.participant.rollNumber}) as PRESENT`,
+        request,
+      });
       return NextResponse.json({ success: true, status: 'PRESENT', attendanceTime: attendance.attendanceTime });
     }
 
     await prisma.attendance.deleteMany({
       where: { eventId, participantId },
+    });
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'ATTENDANCE_MANUAL_OVERRIDE',
+      eventId,
+      details: `Manually marked ${link.participant.name} (${link.participant.rollNumber}) as ABSENT`,
+      request,
     });
     return NextResponse.json({ success: true, status: 'ABSENT', attendanceTime: null });
   } catch (error: unknown) {

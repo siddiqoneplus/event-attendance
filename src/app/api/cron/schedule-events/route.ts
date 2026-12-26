@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { verifyToken } from '@/lib/jwt';
 import { cookies } from 'next/headers';
+import { recordAuditLog } from '@/lib/auditLog';
 
 /**
  * POST /api/cron/schedule-events
@@ -67,6 +68,12 @@ export async function runScheduler() {
         where: { id: event.id },
         data: { status: 'ACTIVE' },
       });
+      await recordAuditLog({
+        userId: null,
+        action: 'EVENT_AUTO_ACTIVATED',
+        eventId: event.id,
+        details: `Scheduler automatically activated "${event.name}"`,
+      });
       activated.push(event.name);
     }
 
@@ -83,6 +90,12 @@ export async function runScheduler() {
       await prisma.event.update({
         where: { id: event.id },
         data: { status: 'COMPLETED' },
+      });
+      await recordAuditLog({
+        userId: null,
+        action: 'EVENT_AUTO_COMPLETED',
+        eventId: event.id,
+        details: `Scheduler automatically completed "${event.name}"`,
       });
       deactivated.push(event.name);
     }

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
+import { recordAuditLog } from '@/lib/auditLog';
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -41,7 +42,18 @@ export async function PATCH(request: Request, { params }: Params) {
         scheduledActivateAt: scheduledActivateAt ? new Date(scheduledActivateAt) : null,
         scheduledDeactivateAt: scheduledDeactivateAt ? new Date(scheduledDeactivateAt) : null,
       },
-      select: { id: true, status: true, scheduledActivateAt: true, scheduledDeactivateAt: true },
+      select: { id: true, name: true, status: true, scheduledActivateAt: true, scheduledDeactivateAt: true },
+    });
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'EVENT_SCHEDULE_UPDATED',
+      eventId: id,
+      details:
+        !scheduledActivateAt && !scheduledDeactivateAt
+          ? `Cleared auto-schedule for "${event.name}"`
+          : `Updated auto-schedule for "${event.name}"`,
+      request,
     });
 
     return NextResponse.json({ event });

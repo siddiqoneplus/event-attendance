@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
+import { recordAuditLog } from '@/lib/auditLog';
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -90,7 +91,7 @@ export async function POST(request: Request, { params }: Params) {
 
     const [event, user] = await Promise.all([
       prisma.event.findUnique({ where: { id: eventId }, select: { id: true, restrictVolunteers: true } }),
-      prisma.user.findUnique({ where: { id: userId }, select: { id: true } }),
+      prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, username: true } }),
     ]);
 
     if (!event) {
@@ -112,6 +113,14 @@ export async function POST(request: Request, { params }: Params) {
         data: { restrictVolunteers: true },
       });
     }
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'VOLUNTEER_ASSIGNED',
+      eventId,
+      details: `Assigned ${user.name} (@${user.username})${gateName ? ` to gate "${gateName}"` : ''}`,
+      request,
+    });
 
     return NextResponse.json({ success: true, assignment }, { status: 201 });
   } catch (error: unknown) {
@@ -137,6 +146,14 @@ export async function PATCH(request: Request, { params }: Params) {
       select: { id: true, restrictVolunteers: true },
     });
 
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'VOLUNTEER_RESTRICTION_TOGGLED',
+      eventId,
+      details: `${event.restrictVolunteers ? 'Restricted' : 'Opened'} event scanning to ${event.restrictVolunteers ? 'assigned volunteers only' : 'all active staff'}`,
+      request,
+    });
+
     return NextResponse.json({ event });
   } catch (error: unknown) {
     return NextResponse.json(
@@ -160,8 +177,23 @@ export async function DELETE(request: Request, { params }: Params) {
       return NextResponse.json({ error: 'userId is required.' }, { status: 400 });
     }
 
+    const targetUser = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { name: true, username: true },
+    });
+
     await prisma.eventVolunteer.deleteMany({
       where: { eventId, userId },
+    });
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'VOLUNTEER_REMOVED',
+      eventId,
+      details: targetUser
+        ? `Removed volunteer ${targetUser.name} (@${targetUser.username}) from event`
+        : `Removed volunteer ${userId} from event`,
+      request,
     });
 
     return NextResponse.json({ success: true });

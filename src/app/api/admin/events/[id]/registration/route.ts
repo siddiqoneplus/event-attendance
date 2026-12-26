@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
 import { invalidatePublicEventCache } from '@/lib/publicEventCache';
+import { recordAuditLog } from '@/lib/auditLog';
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -96,6 +97,7 @@ export async function PATCH(request: Request, { params }: Params) {
       select: {
         id: true,
         eventId: true,
+        name: true,
         registrationOpen: true,
         registrationMode: true,
         minTeamSize: true,
@@ -108,6 +110,14 @@ export async function PATCH(request: Request, { params }: Params) {
     });
 
     invalidatePublicEventCache(event.eventId, event.id);
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'EVENT_REGISTRATION_UPDATED',
+      eventId: id,
+      details: `${event.registrationOpen ? 'Opened' : 'Closed'} self-registration for "${event.name}" (mode: ${event.registrationMode})`,
+      request,
+    });
 
     return NextResponse.json({ event });
   } catch (error: unknown) {

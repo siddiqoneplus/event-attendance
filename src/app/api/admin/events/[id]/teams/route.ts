@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
 import { invalidatePublicEventCache } from '@/lib/publicEventCache';
+import { recordAuditLog } from '@/lib/auditLog';
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -99,6 +100,8 @@ export async function PATCH(request: Request, { params }: Params) {
       return NextResponse.json({ error: 'Team not found for this event.' }, { status: 404 });
     }
 
+    const changeNotes: string[] = [];
+
     // 1. Rename team
     if (typeof body.name === 'string') {
       const trimmedName = body.name.trim();
@@ -113,6 +116,7 @@ export async function PATCH(request: Request, { params }: Params) {
           where: { id: teamId },
           data: { name: trimmedName },
         });
+        changeNotes.push(`renamed "${team.name}" → "${trimmedName}"`);
       } catch (err) {
         if (isUniqueError(err)) {
           return NextResponse.json(
@@ -129,7 +133,7 @@ export async function PATCH(request: Request, { params }: Params) {
       const leaderId = body.leaderParticipantId.trim();
       const targetLink = await prisma.eventParticipant.findFirst({
         where: { eventId, teamId, participantId: leaderId },
-        include: { participant: { select: { rollNumber: true } } },
+        include: { participant: { select: { rollNumber: true, name: true } } },
       });
 
       if (!targetLink) {
@@ -151,6 +155,7 @@ export async function PATCH(request: Request, { params }: Params) {
         where: { id: teamId },
         data: { leaderRollNumber: targetLink.participant.rollNumber },
       });
+      changeNotes.push(`promoted ${targetLink.participant.name} (${targetLink.participant.rollNumber}) to leader`);
     }
 
     // 3. Remove a member from this team (keep in event as individual)
@@ -158,7 +163,7 @@ export async function PATCH(request: Request, { params }: Params) {
       const removeId = body.removeParticipantId.trim();
       const targetLink = await prisma.eventParticipant.findFirst({
         where: { eventId, teamId, participantId: removeId },
-        select: { id: true, teamRole: true },
+        select: { id: true, teamRole: true, participant: { select: { rollNumber: true } } },
       });
 
       if (!targetLink) {
@@ -172,6 +177,7 @@ export async function PATCH(request: Request, { params }: Params) {
         where: { id: targetLink.id },
         data: { teamId: null, teamRole: null },
       });
+      changeNotes.push(`removed ${targetLink.participant.rollNumber} from team`);
 
       const remaining = await prisma.eventParticipant.findMany({
         where: { teamId },
@@ -199,7 +205,7 @@ export async function PATCH(request: Request, { params }: Params) {
       const addId = body.addParticipantId.trim();
       const targetLink = await prisma.eventParticipant.findUnique({
         where: { eventId_participantId: { eventId, participantId: addId } },
-        select: { id: true, teamId: true },
+        select: { id: true, teamId: true, participant: { select: { rollNumber: true } } },
       });
 
       if (!targetLink) {
@@ -219,9 +225,19 @@ export async function PATCH(request: Request, { params }: Params) {
         where: { id: targetLink.id },
         data: { teamId, teamRole: 'MEMBER' },
       });
+      changeNotes.push(`added ${targetLink.participant.rollNumber} to team`);
     }
 
     invalidatePublicEventCache(eventId);
+    if (changeNotes.length > 0) {
+      await recordAuditLog({
+        userId: auth.user.id,
+        action: 'TEAM_UPDATED',
+        eventId,
+        details: `Team "${team.name}": ${changeNotes.join('; ')}`,
+        request,
+      });
+    }
     return NextResponse.json({ success: true });
   } catch (error: unknown) {
     return NextResponse.json(
@@ -252,7 +268,7 @@ export async function DELETE(request: Request, { params }: Params) {
 
     const team = await prisma.team.findFirst({
       where: { id: teamId, eventId },
-      select: { id: true },
+      select: { id: true, name: true },
     });
 
     if (!team) {
@@ -287,6 +303,17 @@ export async function DELETE(request: Request, { params }: Params) {
       select: { eventId: true },
     });
     invalidatePublicEventCache(eventId, event?.eventId);
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: mode === 'remove_all' ? 'TEAM_DELETED' : 'TEAM_DISSOLVED',
+      eventId,
+      details:
+        mode === 'remove_all'
+          ? `Deleted team "${team.name}" and removed all its members from event`
+          : `Dissolved team "${team.name}" (members kept individually)`,
+      request,
+    });
 
     return NextResponse.json({ success: true, mode });
   } catch (error: unknown) {

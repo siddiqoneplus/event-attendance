@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
+import { recordAuditLog } from '@/lib/auditLog';
 
 /**
  * POST /api/admin/participants/merge
@@ -104,6 +105,13 @@ export async function POST(request: Request) {
       await prisma.participant.delete({ where: { id: dupId } });
       participantsDeleted++;
     }
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'PARTICIPANTS_MERGED',
+      details: `Merged ${participantsDeleted} duplicate record(s) into ${master.name} (${master.rollNumber}) — transferred ${eventsTransferred} registrations, ${attendanceTransferred} attendance records`,
+      request,
+    });
 
     return NextResponse.json({
       success: true,

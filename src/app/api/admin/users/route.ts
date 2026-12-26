@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
+import { recordAuditLog } from '@/lib/auditLog';
 
 export async function GET() {
   const auth = await requireAdmin();
@@ -66,6 +67,13 @@ export async function POST(request: Request) {
         status: true,
         createdAt: true,
       }
+    });
+
+    await recordAuditLog({
+      userId: auth.user.id,
+      action: 'USER_CREATED',
+      details: `Created ${newUser.role} user ${newUser.name} (@${newUser.username})`,
+      request,
     });
 
     return NextResponse.json({ user: newUser });
