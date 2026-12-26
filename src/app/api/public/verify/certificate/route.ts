@@ -45,10 +45,21 @@ export async function GET(request: Request) {
       );
     }
 
-    const savedConfig = await prisma.settings.findUnique({
-      where: { key: `cert_config_${attendance.event.id}` },
-      select: { value: true },
-    });
+    const [savedConfig, eventLink] = await Promise.all([
+      prisma.settings.findUnique({
+        where: { key: `cert_config_${attendance.event.id}` },
+        select: { value: true },
+      }),
+      prisma.eventParticipant.findUnique({
+        where: {
+          eventId_participantId: {
+            eventId: attendance.event.id,
+            participantId: attendance.participant.id,
+          },
+        },
+        select: { team: { select: { name: true } } },
+      }),
+    ]);
 
     if (!savedConfig) {
       return NextResponse.json(
@@ -78,7 +89,10 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       attendanceId: attendance.id,
-      attendee: attendance.participant,
+      attendee: {
+        ...attendance.participant,
+        teamName: eventLink?.team?.name ?? null,
+      },
       event: attendance.event,
       certConfig,
     });

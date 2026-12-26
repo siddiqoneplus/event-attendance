@@ -188,7 +188,13 @@ function VerifyPortalContent() {
         : undefined;
 
       const blob = await generateCertificateBlob(
-        { name: data.attendee.name, rollNumber: data.attendee.rollNumber },
+        {
+          name: data.attendee.name,
+          rollNumber: data.attendee.rollNumber,
+          branch: data.attendee.branch,
+          section: data.attendee.section,
+          teamName: data.attendee.teamName,
+        },
         config,
         templateImg,
         verifyUrl

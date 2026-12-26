@@ -9,6 +9,15 @@ export interface CertAttendee {
   name: string;
   branch: string | null;
   section: string | null;
+  teamName?: string | null;
+}
+
+export interface CertRenderInput {
+  name: string;
+  rollNumber: string;
+  branch?: string | null;
+  section?: string | null;
+  teamName?: string | null;
 }
 
 export interface CertConfig {
@@ -24,6 +33,16 @@ export interface CertConfig {
   rollX: number;
   rollY: number;
   rollFontSize: number;
+  showBranch?: boolean;
+  branchX?: number;
+  branchY?: number;
+  branchFontSize?: number;
+  branchPrefix?: string;
+  showTeam?: boolean;
+  teamX?: number;
+  teamY?: number;
+  teamFontSize?: number;
+  teamPrefix?: string;
   showVerifyQr?: boolean;
   qrX?: number;
   qrY?: number;
@@ -44,6 +63,16 @@ export const DEFAULT_CERT_CONFIG: CertConfig = {
   rollX: 50,
   rollY: 62,
   rollFontSize: 28,
+  showBranch: false,
+  branchX: 50,
+  branchY: 68,
+  branchFontSize: 26,
+  branchPrefix: "",
+  showTeam: false,
+  teamX: 50,
+  teamY: 74,
+  teamFontSize: 28,
+  teamPrefix: "Team: ",
   showVerifyQr: false,
   qrX: 88,
   qrY: 82,
@@ -90,7 +119,7 @@ async function renderQrImage(value: string, pxSize: number): Promise<HTMLImageEl
 
 export async function renderCertificateToCanvas(
   canvas: HTMLCanvasElement,
-  attendee: { name: string; rollNumber: string },
+  attendee: CertRenderInput,
   config: CertConfig,
   templateImg: HTMLImageElement,
   verifyUrl?: string
@@ -103,23 +132,58 @@ export async function renderCertificateToCanvas(
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(templateImg, 0, 0);
 
+  const maxPx = (config.maxWidth / 100) * canvas.width;
+
   // Draw attendee name
   ctx.font = `${config.bold ? "bold " : ""}${config.fontSize}px ${config.fontFamily}`;
   ctx.fillStyle = config.fontColor;
   ctx.textAlign = "center";
-  const nameX = (config.nameX / 100) * canvas.width;
-  const nameY = (config.nameY / 100) * canvas.height;
-  const maxPx = (config.maxWidth / 100) * canvas.width;
-  ctx.fillText(attendee.name, nameX, nameY, maxPx);
+  ctx.fillText(
+    attendee.name,
+    (config.nameX / 100) * canvas.width,
+    (config.nameY / 100) * canvas.height,
+    maxPx
+  );
 
   // Draw roll number if enabled
   if (config.showRoll) {
     ctx.font = `${config.rollFontSize}px ${config.fontFamily}`;
     ctx.fillStyle = config.fontColor;
     ctx.textAlign = "center";
-    const rollX = (config.rollX / 100) * canvas.width;
-    const rollY = (config.rollY / 100) * canvas.height;
-    ctx.fillText(attendee.rollNumber, rollX, rollY);
+    ctx.fillText(
+      attendee.rollNumber,
+      (config.rollX / 100) * canvas.width,
+      (config.rollY / 100) * canvas.height,
+      maxPx
+    );
+  }
+
+  // Draw branch if enabled
+  if (config.showBranch && attendee.branch) {
+    ctx.font = `${config.branchFontSize ?? 26}px ${config.fontFamily}`;
+    ctx.fillStyle = config.fontColor;
+    ctx.textAlign = "center";
+    const text = `${config.branchPrefix ?? ""}${attendee.branch}`;
+    ctx.fillText(
+      text,
+      ((config.branchX ?? 50) / 100) * canvas.width,
+      ((config.branchY ?? 68) / 100) * canvas.height,
+      maxPx
+    );
+  }
+
+  // Draw team name if enabled
+  if (config.showTeam && attendee.teamName) {
+    ctx.font = `${config.teamFontSize ?? 28}px ${config.fontFamily}`;
+    ctx.fillStyle = config.fontColor;
+    ctx.textAlign = "center";
+    const text = `${config.teamPrefix ?? "Team: "}${attendee.teamName}`;
+    ctx.fillText(
+      text,
+      ((config.teamX ?? 50) / 100) * canvas.width,
+      ((config.teamY ?? 74) / 100) * canvas.height,
+      maxPx
+    );
   }
 
   // Draw verification QR code if enabled
@@ -138,7 +202,7 @@ export async function renderCertificateToCanvas(
 }
 
 export async function generateCertificateBlob(
-  attendee: { name: string; rollNumber: string },
+  attendee: CertRenderInput,
   config: CertConfig,
   templateImg: HTMLImageElement,
   verifyUrl?: string

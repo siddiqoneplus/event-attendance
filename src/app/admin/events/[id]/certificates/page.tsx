@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowLeft, Upload, Download, Award, Users, Sliders,
-  CheckCircle2, AlertCircle, Loader2, Eye, ImageIcon, QrCode, ExternalLink
+  CheckCircle2, AlertCircle, Loader2, Eye, ImageIcon, QrCode, ExternalLink, MousePointerClick
 } from "lucide-react";
 import JSZip from "jszip";
 import { saveAs } from "file-saver";
@@ -25,6 +25,8 @@ interface EventInfo {
   venue: string | null;
 }
 
+type PlacementField = "name" | "roll" | "branch" | "team" | "qr";
+
 export default function CertificatesPage() {
   const params = useParams();
   const [event, setEvent] = useState<EventInfo | null>(null);
@@ -37,6 +39,9 @@ export default function CertificatesPage() {
   const [message, setMessage] = useState({ type: "", text: "" });
   const [activeTab, setActiveTab] = useState<"setup" | "preview">("setup");
   const [previewName, setPreviewName] = useState("Student Full Name");
+  const [previewAttendee, setPreviewAttendee] = useState<CertAttendee | null>(null);
+  const [activeField, setActiveField] = useState<PlacementField>("name");
+  const [isDragging, setIsDragging] = useState(false);
 
   const origin = useSyncExternalStore(
     () => () => {},
@@ -46,6 +51,7 @@ export default function CertificatesPage() {
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const templateImgRef = useRef<HTMLImageElement | null>(null);
 
   // ─── Load event + saved config ────────────────────────────────
   useEffect(() => {
@@ -59,18 +65,44 @@ export default function CertificatesPage() {
       });
   }, [params.id]);
 
-  // ─── Draw preview whenever config or previewName changes ──────
+  // ─── Cache loaded template image for smooth drag-to-place ─────
+  useEffect(() => {
+    if (!config.templateBase64) {
+      templateImgRef.current = null;
+      return;
+    }
+    let active = true;
+    loadImage(config.templateBase64)
+      .then(img => {
+        if (active) templateImgRef.current = img;
+      })
+      .catch(() => {
+        if (active) templateImgRef.current = null;
+      });
+    return () => {
+      active = false;
+    };
+  }, [config.templateBase64]);
+
+  // ─── Draw preview whenever config or preview attendee changes ─
   const drawPreview = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas || !config.templateBase64) return;
     try {
-      const img = await loadImage(config.templateBase64);
-      const matched = attendees.find(a => a.name === previewName);
+      const img = templateImgRef.current || (await loadImage(config.templateBase64));
+      templateImgRef.current = img;
+      const matched = previewAttendee || attendees.find(a => a.name === previewName);
       const sampleCertId = matched?.attendanceId || "PREVIEW-CERT-ID";
       const verifyUrl = origin ? `${origin}/verify?cert=${encodeURIComponent(sampleCertId)}` : undefined;
       await renderCertificateToCanvas(
         canvas,
-        { name: previewName, rollNumber: matched?.rollNumber || "23A81A0501" },
+        {
+          name: previewName,
+          rollNumber: matched?.rollNumber || "23A81A0501",
+          branch: matched?.branch || "CSE",
+          section: matched?.section || "A",
+          teamName: matched?.teamName || "Code Wizards",
+        },
         config,
         img,
         verifyUrl
@@ -78,7 +110,48 @@ export default function CertificatesPage() {
     } catch {
       /* ignore preview load errors */
     }
-  }, [config, previewName, attendees, origin]);
+  }, [config, previewName, previewAttendee, attendees, origin]);
+
+  const selectPlacementField = (field: PlacementField) => {
+    setActiveField(field);
+    setConfig(prev => {
+      if (field === "roll" && !prev.showRoll) return { ...prev, showRoll: true };
+      if (field === "branch" && !prev.showBranch) return { ...prev, showBranch: true };
+      if (field === "team" && !prev.showTeam) return { ...prev, showTeam: true };
+      if (field === "qr" && !prev.showVerifyQr) return { ...prev, showVerifyQr: true };
+      return prev;
+    });
+  };
+
+  const updateFieldPosition = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    const clampPct = (v: number) => Math.max(0, Math.min(100, Math.round(v * 10) / 10));
+    const xPct = clampPct(((clientX - rect.left) / rect.width) * 100);
+    const yPct = clampPct(((clientY - rect.top) / rect.height) * 100);
+
+    setConfig(prev => {
+      if (activeField === "name") return { ...prev, nameX: xPct, nameY: yPct };
+      if (activeField === "roll") return { ...prev, rollX: xPct, rollY: yPct };
+      if (activeField === "branch") return { ...prev, branchX: xPct, branchY: yPct };
+      if (activeField === "team") return { ...prev, teamX: xPct, teamY: yPct };
+      return { ...prev, qrX: xPct, qrY: yPct };
+    });
+  };
+
+  const activeCoords =
+    activeField === "name"
+      ? { x: config.nameX, y: config.nameY }
+      : activeField === "roll"
+      ? { x: config.rollX, y: config.rollY }
+      : activeField === "branch"
+      ? { x: config.branchX ?? 50, y: config.branchY ?? 68 }
+      : activeField === "team"
+      ? { x: config.teamX ?? 50, y: config.teamY ?? 74 }
+      : { x: config.qrX ?? 88, y: config.qrY ?? 82 };
 
   useEffect(() => {
     if (activeTab === "preview") drawPreview();
@@ -332,6 +405,64 @@ export default function CertificatesPage() {
               <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Bold Name</span>
             </label>
 
+              <div className="border-t border-slate-200 dark:border-slate-700 pt-3 space-y-3">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <div className={`relative w-10 h-6 rounded-full transition-colors ${config.showBranch ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`} onClick={() => setConfig(p => ({ ...p, showBranch: !p.showBranch }))}>
+                  <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${config.showBranch ? "translate-x-5" : "translate-x-1"}`} />
+                </div>
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Show Branch / Department</span>
+              </label>
+              {config.showBranch && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Branch X (%)</label>
+                    <input type="number" min={0} max={100} value={config.branchX ?? 50} onChange={e => setConfig(p => ({ ...p, branchX: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Branch Y (%)</label>
+                    <input type="number" min={0} max={100} value={config.branchY ?? 68} onChange={e => setConfig(p => ({ ...p, branchY: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Font (px)</label>
+                    <input type="number" min={10} max={100} value={config.branchFontSize ?? 26} onChange={e => setConfig(p => ({ ...p, branchFontSize: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Prefix</label>
+                    <input type="text" value={config.branchPrefix ?? ""} placeholder="e.g. Dept: " onChange={e => setConfig(p => ({ ...p, branchPrefix: e.target.value }))} className={inputCls} />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-slate-200 dark:border-slate-700 pt-3 space-y-3">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <div className={`relative w-10 h-6 rounded-full transition-colors ${config.showTeam ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`} onClick={() => setConfig(p => ({ ...p, showTeam: !p.showTeam }))}>
+                  <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${config.showTeam ? "translate-x-5" : "translate-x-1"}`} />
+                </div>
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Show Team Name (Hackathons / Teams)</span>
+              </label>
+              {config.showTeam && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Team X (%)</label>
+                    <input type="number" min={0} max={100} value={config.teamX ?? 50} onChange={e => setConfig(p => ({ ...p, teamX: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Team Y (%)</label>
+                    <input type="number" min={0} max={100} value={config.teamY ?? 74} onChange={e => setConfig(p => ({ ...p, teamY: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Font (px)</label>
+                    <input type="number" min={10} max={100} value={config.teamFontSize ?? 28} onChange={e => setConfig(p => ({ ...p, teamFontSize: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Prefix</label>
+                    <input type="text" value={config.teamPrefix ?? "Team: "} placeholder="Team: " onChange={e => setConfig(p => ({ ...p, teamPrefix: e.target.value }))} className={inputCls} />
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="border-t border-slate-200 dark:border-slate-700 pt-3 space-y-3">
               <label className="flex items-center gap-3 cursor-pointer">
                 <div className={`relative w-10 h-6 rounded-full transition-colors ${config.showRoll ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`} onClick={() => setConfig(p => ({ ...p, showRoll: !p.showRoll }))}>
@@ -352,6 +483,64 @@ export default function CertificatesPage() {
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Roll Font (px)</label>
                     <input type="number" min={10} max={100} value={config.rollFontSize} onChange={e => setConfig(p => ({ ...p, rollFontSize: +e.target.value }))} className={inputCls} />
+                  </div>
+                </div>
+              )}
+            </div>
+
+              <div className="border-t border-slate-200 dark:border-slate-700 pt-3 space-y-3">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <div className={`relative w-10 h-6 rounded-full transition-colors ${config.showBranch ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`} onClick={() => setConfig(p => ({ ...p, showBranch: !p.showBranch }))}>
+                  <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${config.showBranch ? "translate-x-5" : "translate-x-1"}`} />
+                </div>
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Show Branch / Department</span>
+              </label>
+              {config.showBranch && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Branch X (%)</label>
+                    <input type="number" min={0} max={100} value={config.branchX ?? 50} onChange={e => setConfig(p => ({ ...p, branchX: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Branch Y (%)</label>
+                    <input type="number" min={0} max={100} value={config.branchY ?? 68} onChange={e => setConfig(p => ({ ...p, branchY: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Font (px)</label>
+                    <input type="number" min={10} max={100} value={config.branchFontSize ?? 26} onChange={e => setConfig(p => ({ ...p, branchFontSize: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Prefix</label>
+                    <input type="text" value={config.branchPrefix ?? ""} placeholder="e.g. Dept: " onChange={e => setConfig(p => ({ ...p, branchPrefix: e.target.value }))} className={inputCls} />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-slate-200 dark:border-slate-700 pt-3 space-y-3">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <div className={`relative w-10 h-6 rounded-full transition-colors ${config.showTeam ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`} onClick={() => setConfig(p => ({ ...p, showTeam: !p.showTeam }))}>
+                  <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${config.showTeam ? "translate-x-5" : "translate-x-1"}`} />
+                </div>
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Show Team Name (Hackathons / Teams)</span>
+              </label>
+              {config.showTeam && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Team X (%)</label>
+                    <input type="number" min={0} max={100} value={config.teamX ?? 50} onChange={e => setConfig(p => ({ ...p, teamX: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Team Y (%)</label>
+                    <input type="number" min={0} max={100} value={config.teamY ?? 74} onChange={e => setConfig(p => ({ ...p, teamY: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Font (px)</label>
+                    <input type="number" min={10} max={100} value={config.teamFontSize ?? 28} onChange={e => setConfig(p => ({ ...p, teamFontSize: +e.target.value }))} className={inputCls} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">Prefix</label>
+                    <input type="text" value={config.teamPrefix ?? "Team: "} placeholder="Team: " onChange={e => setConfig(p => ({ ...p, teamPrefix: e.target.value }))} className={inputCls} />
                   </div>
                 </div>
               )}
@@ -406,21 +595,84 @@ export default function CertificatesPage() {
         <div className="glass-panel rounded-2xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <div className="flex-1">
-              <h3 className="font-semibold text-slate-900 dark:text-white mb-1">Live Preview</h3>
-              <p className="text-sm text-slate-500">Edit the name below to preview any student&apos;s certificate.</p>
+              <h3 className="font-semibold text-slate-900 dark:text-white mb-1 flex items-center gap-2">
+                <MousePointerClick className="w-4 h-4 text-blue-500" />
+                Interactive Live Preview (Click or Drag to Place)
+              </h3>
+              <p className="text-sm text-slate-500">
+                Choose a field below, then click or drag directly on the certificate image to position it.
+              </p>
             </div>
-            <input
-              type="text"
-              value={previewName}
-              onChange={e => { setPreviewName(e.target.value); drawPreview(); }}
-              placeholder="Preview name..."
-              className="px-4 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-full sm:w-64"
-            />
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <input
+                type="text"
+                value={previewName}
+                onChange={e => { setPreviewName(e.target.value); setPreviewAttendee(null); }}
+                placeholder="Preview name..."
+                className="px-4 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 flex-1 sm:w-52"
+              />
+              <button
+                type="button"
+                onClick={handleSaveConfig}
+                disabled={saving}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition-colors disabled:opacity-60 flex items-center gap-1.5"
+              >
+                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                Save
+              </button>
+            </div>
           </div>
 
+          {config.templateBase64 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-500 mr-1">Place Field:</span>
+                {([
+                  { id: "name", label: "Name", enabled: true },
+                  { id: "roll", label: "Roll No", enabled: config.showRoll },
+                  { id: "branch", label: "Branch", enabled: Boolean(config.showBranch) },
+                  { id: "team", label: "Team Name", enabled: Boolean(config.showTeam) },
+                  { id: "qr", label: "Verify QR", enabled: Boolean(config.showVerifyQr) },
+                ] as const).map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectPlacementField(item.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                      activeField === item.id
+                        ? "bg-blue-600 text-white shadow"
+                        : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-blue-400"
+                    }`}
+                  >
+                    {item.label}
+                    {!item.enabled && (
+                      <span className="text-[10px] opacity-60">(off)</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                X: {activeCoords.x}% • Y: {activeCoords.y}%
+              </span>
+            </div>
+          )}
+
           {config.templateBase64 ? (
-            <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700">
-              <canvas ref={canvasRef} className="w-full" />
+            <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 select-none">
+              <canvas
+                ref={canvasRef}
+                onPointerDown={e => {
+                  setIsDragging(true);
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  updateFieldPosition(e.clientX, e.clientY);
+                }}
+                onPointerMove={e => {
+                  if (isDragging) updateFieldPosition(e.clientX, e.clientY);
+                }}
+                onPointerUp={() => setIsDragging(false)}
+                onPointerCancel={() => setIsDragging(false)}
+                className={`w-full touch-none ${isDragging ? "cursor-grabbing" : "cursor-crosshair"}`}
+              />
             </div>
           ) : (
             <div className="p-16 flex flex-col items-center gap-3 text-slate-400 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
@@ -452,10 +704,12 @@ export default function CertificatesPage() {
                 <CheckCircle2 className="w-4 h-4 text-green-500 flex-shrink-0" />
                 <div className="flex-1 min-w-0">
                   <p className="font-semibold text-slate-900 dark:text-white text-sm truncate">{a.name}</p>
-                  <p className="text-xs text-slate-500 font-mono">{a.rollNumber} {a.branch ? `• ${a.branch}` : ""} {a.section ? `- ${a.section}` : ""}</p>
+                  <p className="text-xs text-slate-500 font-mono">
+                    {a.rollNumber} {a.branch ? `• ${a.branch}` : ""} {a.section ? `- ${a.section}` : ""} {a.teamName ? `• Team: ${a.teamName}` : ""}
+                  </p>
                 </div>
                 <button
-                  onClick={() => { setPreviewName(a.name); setActiveTab("preview"); drawPreview(); }}
+                  onClick={() => { setPreviewAttendee(a); setPreviewName(a.name); setActiveTab("preview"); }}
                   className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex-shrink-0"
                 >
                   Preview
