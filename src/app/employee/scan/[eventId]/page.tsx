@@ -44,7 +44,7 @@ export default function QRScanner() {
   const lastScannedTimeRef = useRef<number>(0);
 
   useEffect(() => {
-    fetch(`/api/admin/events/${params.eventId}`)
+    fetch(`/api/employee/events/${params.eventId}`)
       .then(res => res.json())
       .then(data => { if (data.event) setEvent(data.event); });
   }, [params.eventId]);

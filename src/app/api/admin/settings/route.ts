@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requireAdmin } from '@/lib/auth';
 import { invalidateRollNumberConfigCache } from '@/lib/rollNumberCache';
 
 export async function GET() {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   try {
     const settings = await prisma.settings.findMany();
     const settingsObj = settings.reduce((acc: Record<string, unknown>, s: { key: string; value: string }) => {
@@ -17,6 +21,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   try {
     const { settings } = await request.json();
     

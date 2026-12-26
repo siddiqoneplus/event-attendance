@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { verifyToken } from '@/lib/jwt';
-import { cookies } from 'next/headers';
+import { requireAdmin } from '@/lib/auth';
 
 /**
  * GET /api/admin/participants/duplicates
@@ -13,13 +12,10 @@ import { cookies } from 'next/headers';
  * Returns groups of 2+ participants that look like duplicates.
  */
 export async function GET() {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   try {
-    const cookieStore = await cookies();
-    const token = cookieStore.get('auth_token')?.value;
-    const user = verifyToken(token!);
-    if (!user || user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
 
     const all = await prisma.participant.findMany({
       select: {

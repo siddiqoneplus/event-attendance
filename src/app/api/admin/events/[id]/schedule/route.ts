@@ -1,20 +1,16 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { verifyToken } from '@/lib/jwt';
-import { cookies } from 'next/headers';
+import { requireAdmin } from '@/lib/auth';
 
 type Params = { params: Promise<{ id: string }> };
 
 /** GET — returns the current schedule for an event */
 export async function GET(_req: Request, { params }: Params) {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   const { id } = await params;
   try {
-    const cookieStore = await cookies();
-    const token = cookieStore.get('auth_token')?.value;
-    const user = verifyToken(token!);
-    if (!user || user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
 
     const event = await prisma.event.findUnique({
       where: { id },
@@ -30,14 +26,11 @@ export async function GET(_req: Request, { params }: Params) {
 
 /** PATCH — save or clear schedule fields for an event */
 export async function PATCH(request: Request, { params }: Params) {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   const { id } = await params;
   try {
-    const cookieStore = await cookies();
-    const token = cookieStore.get('auth_token')?.value;
-    const user = verifyToken(token!);
-    if (!user || user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
 
     const body = await request.json();
     const { scheduledActivateAt, scheduledDeactivateAt } = body;

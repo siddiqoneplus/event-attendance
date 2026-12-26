@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { verifyToken } from '@/lib/jwt';
-import { cookies } from 'next/headers';
+import { requireAdmin } from '@/lib/auth';
 import { invalidatePublicEventCache } from '@/lib/publicEventCache';
 
 type Params = { params: Promise<{ id: string }> };
@@ -19,14 +18,11 @@ function parsePositiveInt(val: unknown, label: string): { value: number | null; 
 
 /** PATCH — update public self-registration settings for an event (Admin only) */
 export async function PATCH(request: Request, { params }: Params) {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   const { id } = await params;
   try {
-    const cookieStore = await cookies();
-    const token = cookieStore.get('auth_token')?.value;
-    const user = token ? verifyToken(token) : null;
-    if (!user || user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
 
     const body = await request.json();
     const {

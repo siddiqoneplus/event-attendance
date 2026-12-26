@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requireAdmin } from '@/lib/auth';
 import bcrypt from 'bcryptjs';
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await params;
     const data = await request.json();
@@ -49,8 +53,14 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 }
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await params;
+    if (auth.user.id === id) {
+      return NextResponse.json({ error: 'You cannot delete your own admin account' }, { status: 400 });
+    }
     await prisma.user.delete({ where: { id } });
     return NextResponse.json({ success: true });
   } catch (error: unknown) {

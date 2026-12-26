@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { verifyToken } from '@/lib/jwt';
-import { cookies } from 'next/headers';
+import { requireAdmin } from '@/lib/auth';
 
 /**
  * POST /api/admin/participants/merge
@@ -15,13 +14,10 @@ import { cookies } from 'next/headers';
  *     c. Delete the duplicate Participant record
  */
 export async function POST(request: Request) {
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+
   try {
-    const cookieStore = await cookies();
-    const token = cookieStore.get('auth_token')?.value;
-    const user = verifyToken(token!);
-    if (!user || user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
 
     const { masterId, duplicateIds } = await request.json() as {
       masterId: string;

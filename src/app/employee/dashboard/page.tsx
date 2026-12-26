@@ -14,10 +14,9 @@ export default function EmployeeDashboard() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch('/api/admin/events')
+    fetch('/api/employee/events')
       .then(res => res.json())
       .then(data => {
-        // Filter to only ACTIVE events for employees
         const activeEvents = (data.events || []).filter((e: ActiveEvent) => e.status === 'ACTIVE');
         setEvents(activeEvents);
         setLoading(false);
