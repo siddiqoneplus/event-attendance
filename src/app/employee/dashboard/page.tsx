@@ -7,6 +7,7 @@ import { Calendar, MapPin, QrCode } from "lucide-react";
 interface ActiveEvent {
   id: string; eventId: string; name: string; date: string;
   startTime: string; endTime: string; venue: string | null; status: string;
+  gateName?: string | null;
 }
 
 export default function EmployeeDashboard() {
@@ -43,9 +44,16 @@ export default function EmployeeDashboard() {
           {events.map((event) => (
             <div key={event.id} className="glass-panel p-6 rounded-2xl flex flex-col justify-between">
               <div>
-                <span className="inline-block px-2.5 py-1 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 text-xs font-bold rounded-md mb-3 border border-green-200 dark:border-green-800">
-                  {event.eventId}
-                </span>
+                <div className="flex flex-wrap items-center gap-2 mb-3">
+                  <span className="inline-block px-2.5 py-1 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 text-xs font-bold rounded-md border border-green-200 dark:border-green-800">
+                    {event.eventId}
+                  </span>
+                  {event.gateName && (
+                    <span className="inline-block px-2.5 py-1 bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 text-xs font-semibold rounded-md">
+                      Gate: {event.gateName}
+                    </span>
+                  )}
+                </div>
                 <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-2">{event.name}</h3>
                 <div className="space-y-2 mt-4 text-sm text-slate-600 dark:text-slate-400">
                   <p className="flex items-center gap-2"><Calendar className="w-4 h-4" /> {event.date} ({event.startTime} - {event.endTime})</p>

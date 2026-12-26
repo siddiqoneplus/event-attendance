@@ -16,6 +16,8 @@ model User {
   role          String   // "ADMIN" or "EMPLOYEE"
   status        String   @default("ACTIVE") // "ACTIVE" or "DISABLED"
   createdAt     DateTime @default(now())
+
+  assignedEvents EventVolunteer[]
 }
 
 model Event {
@@ -45,10 +47,25 @@ model Event {
   allowedBranches       String[]
   registrationDeadline  DateTime?
   certConfig            String?   // Per-event certificate template + layout JSON
+  restrictVolunteers    Boolean   @default(false)
 
   participants     EventParticipant[]
   attendance       Attendance[]
   teams            Team[]
+  volunteers       EventVolunteer[]
+}
+
+model EventVolunteer {
+  id         String   @id @default(cuid()) @map("_id")
+  eventId    String
+  userId     String
+  gateName   String?
+  assignedAt DateTime @default(now())
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user  User  @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([eventId, userId])
 }
 
 model Participant {

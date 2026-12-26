@@ -61,6 +61,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     if (auth.user.id === id) {
       return NextResponse.json({ error: 'You cannot delete your own admin account' }, { status: 400 });
     }
+    await prisma.eventVolunteer.deleteMany({ where: { userId: id } });
     await prisma.user.delete({ where: { id } });
     return NextResponse.json({ success: true });
   } catch (error: unknown) {

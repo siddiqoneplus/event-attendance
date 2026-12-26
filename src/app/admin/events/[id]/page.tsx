@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
 import ExcelUploader from "@/components/ExcelUploader";
-import { Calendar, MapPin, Activity, QrCode, UserPlus, X, Loader2, StopCircle, CheckCircle2, Award, Trash2, AlertTriangle, Search, SlidersHorizontal, Clock, Zap, BellOff, Link2, Copy, Check, ExternalLink, Download, Users, UsersRound, Crown, UserMinus, Pencil } from "lucide-react";
+import { Calendar, MapPin, Activity, QrCode, UserPlus, X, Loader2, StopCircle, CheckCircle2, Award, Trash2, AlertTriangle, Search, SlidersHorizontal, Clock, Zap, BellOff, Link2, Copy, Check, ExternalLink, Download, Users, UsersRound, Crown, UserMinus, Pencil, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
 
@@ -60,6 +60,27 @@ interface TeamData {
   leaderRollNumber: string;
   createdAt: string;
   members: TeamMemberData[];
+}
+
+interface VolunteerAssignment {
+  id: string;
+  userId: string;
+  gateName: string | null;
+  assignedAt: string;
+  user: {
+    id: string;
+    name: string;
+    username: string;
+    role: string;
+    status: string;
+  };
+}
+
+interface StaffOption {
+  id: string;
+  name: string;
+  username: string;
+  role: string;
 }
 
 export default function EventDetails() {
@@ -123,6 +144,15 @@ export default function EventDetails() {
   const [addMemberId, setAddMemberId] = useState("");
   const [teamBusy, setTeamBusy] = useState(false);
   const [teamModalError, setTeamModalError] = useState("");
+
+  // Volunteers & Gates state
+  const [restrictVolunteers, setRestrictVolunteers] = useState(false);
+  const [volunteers, setVolunteers] = useState<VolunteerAssignment[]>([]);
+  const [availableUsers, setAvailableUsers] = useState<StaffOption[]>([]);
+  const [selectedVolunteerId, setSelectedVolunteerId] = useState("");
+  const [gateNameInput, setGateNameInput] = useState("");
+  const [volunteerBusy, setVolunteerBusy] = useState(false);
+  const [volunteerMsg, setVolunteerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Derived unique values for filter dropdowns
   const branches = useMemo(() => [...new Set(participants.map(p => p.branch).filter(Boolean))].sort() as string[], [participants]);
@@ -196,6 +226,16 @@ export default function EventDetails() {
       setEditingTeam(prev =>
         prev ? data.teams.find((t: TeamData) => t.id === prev.id) || null : null
       );
+    }
+  }, [params.id]);
+
+  const fetchVolunteers = useCallback(async () => {
+    const res = await fetch(`/api/admin/events/${params.id}/volunteers`);
+    const data = await res.json();
+    if (res.ok) {
+      setRestrictVolunteers(Boolean(data.restrictVolunteers));
+      if (Array.isArray(data.volunteers)) setVolunteers(data.volunteers);
+      if (Array.isArray(data.availableUsers)) setAvailableUsers(data.availableUsers);
     }
   }, [params.id]);
 
@@ -531,12 +571,85 @@ export default function EventDetails() {
     }
   };
 
+  const handleToggleRestrictVolunteers = async () => {
+    const nextVal = !restrictVolunteers;
+    setVolunteerBusy(true);
+    setVolunteerMsg(null);
+    try {
+      const res = await fetch(`/api/admin/events/${params.id}/volunteers`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ restrictVolunteers: nextVal }),
+      });
+      if (res.ok) {
+        setRestrictVolunteers(nextVal);
+        setVolunteerMsg({
+          type: "ok",
+          text: nextVal
+            ? "Scanning restricted to assigned volunteers only."
+            : "Open to all active employees & admins.",
+        });
+      }
+    } finally {
+      setVolunteerBusy(false);
+    }
+  };
+
+  const handleAssignVolunteer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVolunteerId) return;
+    setVolunteerBusy(true);
+    setVolunteerMsg(null);
+    try {
+      const res = await fetch(`/api/admin/events/${params.id}/volunteers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: selectedVolunteerId,
+          gateName: gateNameInput.trim() || null,
+          enableRestriction: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setVolunteerMsg({ type: "err", text: data.error || "Failed to assign volunteer." });
+        return;
+      }
+      setSelectedVolunteerId("");
+      setGateNameInput("");
+      setVolunteerMsg({ type: "ok", text: "Volunteer & gate assignment saved." });
+      await fetchVolunteers();
+    } catch {
+      setVolunteerMsg({ type: "err", text: "Network error while assigning volunteer." });
+    } finally {
+      setVolunteerBusy(false);
+    }
+  };
+
+  const handleRemoveVolunteer = async (v: VolunteerAssignment) => {
+    setVolunteerBusy(true);
+    setVolunteerMsg(null);
+    try {
+      const res = await fetch(
+        `/api/admin/events/${params.id}/volunteers?userId=${encodeURIComponent(v.userId)}`,
+        { method: "DELETE" }
+      );
+      if (res.ok) {
+        setVolunteerMsg({ type: "ok", text: `Removed ${v.user.name} from this event.` });
+        await fetchVolunteers();
+      }
+    } finally {
+      setVolunteerBusy(false);
+    }
+  };
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchEvent();
     fetchParticipants();
     fetchTeams();
-  }, [fetchEvent, fetchParticipants, fetchTeams]);
+    fetchVolunteers();
+  }, [fetchEvent, fetchParticipants, fetchTeams, fetchVolunteers]);
 
   if (!event) return <div className="p-8 text-center text-slate-500">Loading...</div>;
 
@@ -613,7 +726,7 @@ export default function EventDetails() {
 
       {/* Tabs */}
       <div className="flex border-b border-slate-200 dark:border-slate-700 overflow-x-auto">
-        {['overview', 'participants', 'teams', 'registration', 'attendance', 'schedule'].map((tab) => (
+        {['overview', 'participants', 'teams', 'volunteers', 'registration', 'attendance', 'schedule'].map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
@@ -628,6 +741,16 @@ export default function EventDetails() {
                 {eventTeams.length > 0 && (
                   <span className="px-1.5 py-0.5 text-[11px] rounded-full bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 font-semibold">
                     {eventTeams.length}
+                  </span>
+                )}
+              </span>
+            ) : tab === 'volunteers' ? (
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Volunteers
+                {volunteers.length > 0 && (
+                  <span className="px-1.5 py-0.5 text-[11px] rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-semibold">
+                    {volunteers.length}
                   </span>
                 )}
               </span>
@@ -1028,6 +1151,161 @@ export default function EventDetails() {
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {activeTab === 'volunteers' && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2 space-y-6">
+              {/* Restriction Toggle */}
+              <div className="glass-panel rounded-2xl p-6 flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                    Restrict Scanning to Assigned Volunteers
+                  </h3>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                    {restrictVolunteers
+                      ? "Only the employees assigned below (and admins) will see this event and be able to scan attendance."
+                      : "Currently open to all active employees. Assign a volunteer or enable restriction to limit access."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={restrictVolunteers}
+                  disabled={volunteerBusy}
+                  onClick={handleToggleRestrictVolunteers}
+                  className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-60 ${
+                    restrictVolunteers ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition duration-200 ease-in-out ${
+                      restrictVolunteers ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Feedback banner */}
+              {volunteerMsg && (
+                <div className={`p-3.5 rounded-xl text-sm font-medium ${
+                  volunteerMsg.type === "ok"
+                    ? "bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800"
+                    : "bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800"
+                }`}>
+                  {volunteerMsg.text}
+                </div>
+              )}
+
+              {/* Assigned Volunteers List */}
+              <div className="glass-panel rounded-2xl overflow-hidden">
+                <div className="p-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                  <h4 className="font-semibold text-slate-900 dark:text-white">
+                    Assigned Volunteers &amp; Gates ({volunteers.length})
+                  </h4>
+                  <Link
+                    href={`/admin/events/${event.id}/live`}
+                    className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    View Live Gate Stats →
+                  </Link>
+                </div>
+
+                {volunteers.length === 0 ? (
+                  <div className="p-10 text-center text-slate-500 text-sm">
+                    No volunteers assigned to this event yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-200/70 dark:divide-slate-700/60">
+                    {volunteers.map((v) => (
+                      <div key={v.id} className="p-4 flex items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              {v.user.name}
+                            </p>
+                            <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium">
+                              {v.user.role}
+                            </span>
+                            {v.gateName && (
+                              <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-semibold">
+                                Gate: {v.gateName}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 font-mono mt-0.5">
+                            @{v.user.username}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={volunteerBusy}
+                          onClick={() => handleRemoveVolunteer(v)}
+                          className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors disabled:opacity-50"
+                          title="Remove volunteer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Assign Volunteer Form */}
+            <form onSubmit={handleAssignVolunteer} className="glass-panel rounded-2xl p-6 space-y-4 h-fit">
+              <h4 className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-blue-500" /> Assign Volunteer / Gate
+              </h4>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Staff Member <span className="text-red-500">*</span>
+                </label>
+                <select
+                  required
+                  value={selectedVolunteerId}
+                  onChange={e => setSelectedVolunteerId(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="">Select employee or admin...</option>
+                  {availableUsers.map(u => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} (@{u.username} • {u.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Gate / Desk Label (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={gateNameInput}
+                  onChange={e => setGateNameInput(e.target.value)}
+                  placeholder="e.g. Main Gate, Audi Door 1, Desk B"
+                  className="w-full px-3 py-2.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <p className="text-[11px] text-slate-400">
+                  Shown on the volunteer&apos;s scanner and on the Live Dashboard stats.
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={volunteerBusy || !selectedVolunteerId}
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                {volunteerBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                Assign Volunteer
+              </button>
+            </form>
           </div>
         )}
 

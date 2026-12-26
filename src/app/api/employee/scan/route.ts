@@ -21,9 +21,23 @@ export async function POST(request: Request) {
     // scannedData could be a JSON or a roll number. Let's assume the QR contains the roll number.
     const rollNumber = scannedData.trim();
 
-    // 1. Is event active?
-    const event = await prisma.event.findUnique({ where: { id: eventId } });
+    // 1. Is event active and is this volunteer authorized?
+    const event = await prisma.event.findUnique({
+      where: { id: eventId },
+      include: {
+        volunteers: {
+          where: { userId: user.id },
+          select: { id: true },
+        },
+      },
+    });
     if (!event) return NextResponse.json({ error: 'Event not found', status: 'INVALID' }, { status: 404 });
+    if (user.role === 'EMPLOYEE' && event.restrictVolunteers && event.volunteers.length === 0) {
+      return NextResponse.json(
+        { error: 'Access denied. You are not assigned to scan for this event.', status: 'NOT_ASSIGNED' },
+        { status: 403 }
+      );
+    }
     if (event.status !== 'ACTIVE') {
       return NextResponse.json({ error: 'Attendance is currently closed. Event is not active.', status: 'EVENT_CLOSED' }, { status: 400 });
     }

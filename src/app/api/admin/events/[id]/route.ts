@@ -32,8 +32,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         maxTeams: true,
         allowedBranches: true,
         registrationDeadline: true,
+        restrictVolunteers: true,
         _count: {
-          select: { participants: true, attendance: true, teams: true }
+          select: { participants: true, attendance: true, teams: true, volunteers: true }
         }
       }
     });
@@ -86,6 +87,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     await prisma.attendance.deleteMany({ where: { eventId: id } });
     await prisma.eventParticipant.deleteMany({ where: { eventId: id } });
     await prisma.team.deleteMany({ where: { eventId: id } });
+    await prisma.eventVolunteer.deleteMany({ where: { eventId: id } });
     // Delete saved certificate config if any
     await prisma.settings.deleteMany({ where: { key: `cert_config_${id}` } });
 

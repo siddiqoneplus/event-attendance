@@ -11,6 +11,7 @@ interface EventData {
   name: string;
   status: string;
   eventId: string;
+  gateName?: string | null;
 }
 
 interface ScanParticipant {
@@ -33,6 +34,7 @@ const DEBOUNCE_MS = 2500;       // ignore re-scans of same QR within 2.5s
 export default function QRScanner() {
   const params = useParams();
   const [event, setEvent] = useState<EventData | null>(null);
+  const [accessError, setAccessError] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -45,8 +47,17 @@ export default function QRScanner() {
 
   useEffect(() => {
     fetch(`/api/employee/events/${params.eventId}`)
-      .then(res => res.json())
-      .then(data => { if (data.event) setEvent(data.event); });
+      .then(async res => {
+        const data = await res.json();
+        if (!res.ok) {
+          setAccessError(data.error || "You do not have permission to scan for this event.");
+          return;
+        }
+        if (data.event) setEvent(data.event);
+      })
+      .catch(() => {
+        setAccessError("Could not load event details.");
+      });
   }, [params.eventId]);
 
   const showResult = useCallback((result: ScanResult) => {
@@ -126,6 +137,20 @@ export default function QRScanner() {
     };
   }, [stopCamera]);
 
+  if (accessError) return (
+    <div className="max-w-md mx-auto glass-panel rounded-2xl p-8 text-center space-y-4">
+      <XCircle className="w-12 h-12 text-red-500 mx-auto" />
+      <h2 className="text-lg font-bold text-slate-900 dark:text-white">Access Restricted</h2>
+      <p className="text-sm text-slate-500 dark:text-slate-400">{accessError}</p>
+      <Link
+        href="/employee/dashboard"
+        className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold"
+      >
+        <ArrowLeft className="w-4 h-4" /> Back to Dashboard
+      </Link>
+    </div>
+  );
+
   if (!event) return (
     <div className="flex items-center justify-center h-48">
       <RefreshCw className="w-6 h-6 animate-spin text-slate-400" />
@@ -142,9 +167,10 @@ export default function QRScanner() {
         {/* Header */}
         <div className="bg-slate-900 text-white p-4 text-center border-b border-slate-800">
           <h2 className="font-bold truncate">{event.name}</h2>
-          <p className="text-xs text-slate-400 mt-1 flex items-center justify-center gap-1.5">
+          <p className="text-xs text-slate-400 mt-1 flex items-center justify-center gap-1.5 flex-wrap">
             <span className={`w-2 h-2 rounded-full ${event.status === 'ACTIVE' ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
             {event.status}
+            {event.gateName && <span className="ml-1 px-2 py-0.5 rounded bg-blue-600/30 text-blue-300 font-semibold">Gate: {event.gateName}</span>}
             {processing && <span className="ml-2 text-blue-400 flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> Processing...</span>}
           </p>
         </div>
